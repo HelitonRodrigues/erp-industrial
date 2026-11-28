@@ -1232,6 +1232,7 @@ fábrica específica. Não generalizar.
 - **carregamento.html** (travas — não remover):
   - `linhaCompleta(l)`: produto já completo **recusa** pallet (pátio: só "NÃO CARREGAR", sem "carregar mesmo assim"; computador: `fb` de erro).
   - `patioIncluir` / `limitarAOrdem(l,id)`: o **último pallet leva só o que falta** — `_extra` negativo "Último pallet — vai só N sc (o que falta da ordem), X ficam no estoque". Vale para todo produto em saco (antes só pallet misto).
+  - (28/11) **Sem QR também:** `semQrAdd` não trava mais quando o pallet passa do que falta (028632: faltavam 77, pallet de 91) — lança só o que falta, obs "Último pallet — vai só N sc…, X voltam ao estoque". Só trava se o pedido já está completo.
   - `semQrAdd`: sem QR não passa do que falta.
   - `excedentesSaco()`: salvar / TERMINEI / `gravarCarregamento` **bloqueiam** se algum produto em saco > ordem ("⛔ PASSOU DA ORDEM"). Granel fica de fora (balança nunca fecha — só aviso).
   - Carga a MENOS continua permitida só com motivo (`motivo_menos`, ex.: motorista quis levar menos — bags 028512/513/535/585/587).
