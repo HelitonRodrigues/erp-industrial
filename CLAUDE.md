@@ -1235,6 +1235,7 @@ fábrica específica. Não generalizar.
   - `patioIncluir` / `limitarAOrdem(l,id)`: o **último pallet leva só o que falta** — `_extra` negativo "Último pallet — vai só N sc (o que falta da ordem), X ficam no estoque". Vale para todo produto em saco (antes só pallet misto).
   - (28/11) **Sem QR também:** `semQrAdd` não trava mais quando o pallet passa do que falta (028632: faltavam 77, pallet de 91) — lança só o que falta, obs "Último pallet — vai só N sc…, X voltam ao estoque". Só trava se o pedido já está completo.
   - (28/11) **Operador NUNCA fica travado** (equipe simples): `ajustarAOrdem()` roda antes de salvar e tira sozinho o que passou (do último sem QR, senão do último pallet via `limitarAOrdem`). Pedido já completo no sem QR mostra "✅ PEDIDO COMPLETO", não erro. Mensagens de pátio: curtas, sem conta para o operador fazer.
+  - (30/11) **Reabrir carga salva/rascunho não pode perder o −N do pallet** (028640: ordem de 70/pallet, estoque 77): ao recarregar só voltava o extra positivo, os 77 contavam cheios e dava "PRODUTO COMPLETO" com 26 de 28 pallets. Agora volta `sacos_extra` ≠ 0 e, depois do rascunho, pallet bipado sem extra e maior que o do caminhão recebe o −N.
   - `semQrAdd`: sem QR não passa do que falta.
   - `excedentesSaco()`: salvar / TERMINEI / `gravarCarregamento` **bloqueiam** se algum produto em saco > ordem ("⛔ PASSOU DA ORDEM"). Granel fica de fora (balança nunca fecha — só aviso).
   - Carga a MENOS continua permitida só com motivo (`motivo_menos`, ex.: motorista quis levar menos — bags 028512/513/535/585/587).

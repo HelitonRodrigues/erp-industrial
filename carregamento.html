@@ -2452,9 +2452,7 @@ function buscarOrdens(){recarregarTudo(true);}
 let _ordVigia=null;
 /* (16/11) 🔄 a Portaria pode MUDAR A CARGA (subir a ordem nova no lugar da antiga, mesmo id de romaneio).
    Assinatura dos itens: produto/cliente/quantidade — se mudou (ou o número mudou), refaz as linhas da carga. */
-/* (30/11) a assinatura inclui o tamanho do pallet da ordem ("N plt"): se a Portaria corrige só os pallets
-   (ex.: 028640 — 1.540 sc em 22 plt = 70/pallet, a carga aberta estava em 20 de 77), a carga aberta muda junto */
-function sigLinhas(ls){return (ls||[]).filter(l=>!l.manual).map(l=>[normNome(l.produto),l.cliente||'',l.granel?l.tonNeed:l.sacksNeed,(l.granel||l.felis)?0:(l.palOrdem||l.plt||0)].join('|')).sort().join(';');}
+function sigLinhas(ls){return (ls||[]).filter(l=>!l.manual).map(l=>[normNome(l.produto),l.cliente||'',l.granel?l.tonNeed:l.sacksNeed].join('|')).sort().join(';');}
 function aplicarOrdemNova(rom,itens,avisar){
   if(!_carrOrdem)return;
   const numAnt=String(_carrOrdem.numero);
@@ -3071,7 +3069,8 @@ function iniciarCarregamento(opt){
       if(opt.manterCarregados&&p){
         if(!_allocSet.has(p.id)){_alloc[l.key].push(p.id);_allocSet.add(p.id);_carrPreIds.add(p.id);}
         const ex=Number(it.sacos_extra)||0;
-        if(ex>0)_extra[p.id]={qtd:ex,obs:it.extra_obs||''};
+        /* (30/11) 028640: o −7 (pallet de 70 com 77 no estoque) também volta ao reabrir — antes só o + voltava, os 77 contavam cheios e a ordem dava "completa" com 26 de 28 pallets */
+        if(ex!==0)_extra[p.id]={qtd:ex,obs:it.extra_obs||''};
         if(it.sacos_informado&&Number(it.sacos_base)>0) _qtdInf[p.id]=Number(it.sacos_base);
         if(it.liberado_encarregado) _libEnc[p.id]=it.liberado_encarregado;
         if(it.motivo_menos) l.motivoMenos=it.motivo_menos;
@@ -3097,6 +3096,11 @@ function iniciarCarregamento(opt){
         (perdidos?` ${perdidos} pallet(s) saíram porque já foram carregados em outra carga.`:''),'info');
     }
   }
+  /* (30/11) 028640: pallet já bipado sem o ajuste ao tamanho do pallet do caminhão (rascunho/carga salva antiga)
+     contava os 77 do estoque em vez dos 70 da ordem → "produto completo" com 26 de 28 pallets. Refaz aqui. */
+  _linhasCarr.forEach(l=>{if(l.granel||l.felis||ehBagNome(l.produto))return;const pp=Number(l.palPedido)||0;if(!pp)return;
+    (_alloc[l.key]||[]).forEach(id=>{if(_extra[id])return;const p=_pallets.find(x=>x.id===id);if(!p)return;const d=pp-sacosDoPallet(p);
+      if(d<0)_extra[id]={qtd:d,obs:`Pallet de ${n0(pp)} no caminhão — ${n0(-d)} sacos ficaram no estoque`};});});
   document.getElementById('chk-pend-carr').checked=pendentesLiberados();
   renderCarr();
   const cc=document.getElementById('chk-conf-leitura');if(cc)cc.checked=confirmarLeitura();
@@ -3549,8 +3553,8 @@ function semQrAdd(key,p,so,lote){
   /* (28/11) 028632: faltavam 77 sc e o pallet sem QR tinha 91 → em vez de travar, o último pallet vai só com o que falta e o resto volta ao estoque */
   let obsAv='';
   if((Number(l.sacksNeed)||0)>0&&sc>falta){
-    if(falta<=0){const m=`${l.produto}: este pedido já está completo na carga.`;
-      if(_patio)patioFlash('err','🏷️','PASSOU DA ORDEM',m,{botao:'ENTENDI',depois:()=>patioSemQr()});else toast(m,'warning');return false;}
+    if(falta<=0){const m=`${l.produto}: este pedido já está completo ✅<br>Não precisa colocar mais nada dele.`;
+      if(_patio)patioFlash('ok','✅','PEDIDO COMPLETO',m,{botao:'ENTENDI'});else toast(m,'warning');return false;}
     obsAv=`Último pallet — vai só ${n0(falta)} sc (o que falta da ordem), ${n0(sc-falta)} voltam ao estoque`;
     if(!_patio)toast(obsAv,'info');
     so=Math.max(0,falta-Math.floor(falta/(cap||1))*(cap||0));p=cap?Math.floor(falta/cap):0;if(!cap)so=falta;
@@ -3883,6 +3887,28 @@ function limitarAOrdem(l,id){
   _extra[id]={qtd:q,obs:`Último pallet — vai só ${n0(vai)} sc (o que falta da ordem), ${n0(sacosDoPallet(p)-vai)} ficam no estoque`};
   renderCarr();
 }
+/* (28/11) O operador NUNCA fica travado: se a carga passou da ordem, o sistema mesmo
+   tira o que passou do último lançamento (sem QR ou pallet) — o resto volta ao estoque. */
+function ajustarAOrdem(){
+  const msgs=[];
+  excedentesSaco().forEach(l=>{
+    let over=Math.round(allocSacks(l.key)-l.sacksNeed);
+    const avs=avulsosDe(l.key);
+    for(let i=avs.length-1;i>=0&&over>0;i--){
+      const a=avs[i],sc=Number(a.sacos)||0,tira=Math.min(sc,over);
+      const novo=sc-tira;over-=tira;
+      if(novo<=0){avs.splice(i,1);continue;}
+      const cap=capSemQr(l)||0;a.sacos=novo;
+      if(!ehBagNome(l.produto)){a.pallets=cap?Math.floor(novo/cap):0;a.soltos=cap?novo-a.pallets*cap:novo;}else{a.pallets=novo;a.soltos=0;}
+      a.obs=`Último pallet — vai só ${n0(novo)} sc (o que falta da ordem), o resto volta ao estoque`;
+    }
+    const ids=_alloc[l.key]||[];
+    if(over>0&&ids.length)limitarAOrdem(l,ids[ids.length-1]);
+    msgs.push(`${l.produto}: vai só o que está na ordem (${n0(l.sacksNeed)} sc)`);
+  });
+  if(msgs.length){try{salvarRascunho();}catch(e){}renderCarr();}
+  return msgs;
+}
 function excedentesSaco(){return _linhasCarr.filter(l=>!l.granel&&(Number(l.sacksNeed)||0)>0&&allocSacks(l.key)>l.sacksNeed+0.0005);}
 function alocar(key,id){
   if(_allocSet.has(id))return;
@@ -4062,7 +4088,8 @@ async function salvarCarregamento(){
     // Excesso é informação, não erro: mostra a diferença e segue.
     toast(excedentes.map(l=>`🚛 ${esc(l.produto)}: pedido ${n2(l.tonNeed)} t · carregado ${n2(avulsosTon(l.key))} t · +${n2(avulsosTon(l.key)-l.tonNeed)} t`).join(' · '),'warning');
   }
-  { const exc=excedentesSaco();
+  { const aj=ajustarAOrdem(); if(aj.length&&!_patio) toast('Ajustado à ordem: '+aj.join(' · '),'info');
+    const exc=excedentesSaco();
     if(exc.length){ const m=exc.map(l=>`${l.produto}${l.cliente?' ('+l.cliente+')':''}: ordem ${n0(l.sacksNeed)} · na carga ${n0(allocSacks(l.key))} (+${n0(allocSacks(l.key)-l.sacksNeed)})`).join('<br>');
       if(_patio) patioFlash('err','⛔','PASSOU DA ORDEM',m+'<br>Tire o que passou — sai só o que está na ordem.',{botao:'ENTENDI'});
       else toast('⛔ Carga maior que a ordem — sai só o que está na ordem. '+m.replace(/<br>/g,' · '),'danger');
@@ -4114,6 +4141,7 @@ async function salvarCarregamentoPasso2(incompletas){
 }
 async function gravarCarregamento(opts){
   opts=opts||{};
+  if(!opts.silencioso) ajustarAOrdem();
   if(!opts.silencioso&&excedentesSaco().length){ toast('⛔ Carga maior que a ordem — corrija antes de salvar.','danger'); return; }
   if(!opts.silencioso&&!opts._assinado&&linhasIncompletas().some(faltaRigida)){ toast('Carga incompleta: bipe ou declare os pallets sem QR antes de salvar.','danger'); if(_patio) patioSemQrPerguntar(); return; }
   try{await garantirLotesRotulo(Object.values(_alloc).flat());}catch(e){console.warn('[carregamento] lote do rótulo:',e);}
