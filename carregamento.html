@@ -6016,7 +6016,15 @@ function patioLeitura(txt){
     return 'block'; }
   if(!p){patioFlash('err','❓','PALLET NÃO ENCONTRADO',`Código lido: <b class="mono">${esc(bruto)}</b><br>Tente de novo ou toque em DIGITAR.`,{botao:'ENTENDI'});return 'err';}
   if(_allocSet.has(p.id)){patioFlash('warn','🔁','ESTE PALLET JÁ FOI BIPADO',`${esc(codCurto(p))} já está no caminhão.`);return 'dup';}
-  if(_doa[p.id]){patioFlash('warn','📦','ESTE É O PALLET ABERTO',`Você tirou sacos do ${esc(codCurto(p))}.<br>Ele não vai no caminhão.`,{botao:'ENTENDI'});return 'dup';}
+  /* (30/11) REGRA: o operador bipou, o sistema reconhece. Pallet que foi "aberto" (doou sacos) e é bipado de novo
+     com a ordem ainda faltando pallet → vai no caminhão (deixa de ser o pallet aberto). Só avisa se não falta nada. */
+  if(_doa[p.id]){
+    const _ls=qrL.filter(x=>normNome(x.produto)===normNome(p.produto)), _lf=_ls.find(x=>{const i=patioLinhaInfo(x);return !i.ok||(i.pp&&i.pal<i.palNeed);});
+    if(!_lf){patioFlash('ok','✅','PEDIDO COMPLETO',`${esc(p.produto)} já está todo no caminhão.<br>Toque em TERMINEI.`,{botao:'ENTENDI'});return 'dup';}
+    delete _doa[p.id]; if(typeof _doaAuto!=='undefined')delete _doaAuto[p.id];
+    if(_doaPre[p.id])p.sacos_retirados=Math.max(0,(Number(p.sacos_retirados)||0)-_doaPre[p.id]);   // volta inteiro (o salvar desfaz a retirada no banco)
+    Object.keys(_patioDoaAtual||{}).forEach(k=>{if(_patioDoaAtual[k]===p.id)delete _patioDoaAtual[k];});
+  }
   /* (nov/2026) produto diferente do pedido: é a PRIMEIRA coisa conferida — antes do status
      do laboratório e de qualquer pergunta. Produto errado não entra, esteja como estiver. */
   /* (16/11) não escolhe produto: o pallet vai sozinho para o item da ordem com o mesmo produto (o que ainda falta primeiro) */
@@ -6061,7 +6069,9 @@ function patioLeitura(txt){
   /* (16/11) no pátio só pergunta "pallet de quantos?" se o sistema NÃO sabe a quantidade do pallet */
   if(precisaQtdPallet(p)&&_qtdInf[p.id]==null&&!sacosDoPallet(p)){ _patioOcupado=true; perguntarQtdPallet(p,()=>{ _patioOcupado=false; beep(patioLeitura(txt)); },true,()=>{ _patioOcupado=false; }); return 'conf'; }
   if(!sacosDoPallet(p)){patioFlash('err','⚠️','PALLET SEM QUANTIDADE NO SISTEMA','Chame o encarregado.',{botao:'ENTENDI'});return 'err';}
-  if(alvo.sacksNeed>0&&allocSacks(alvo.key)>=alvo.sacksNeed){
+  /* (30/11) conta por PALLET também: se a ordem pede 28 e só tem 27 no caminhão, o pallet entra (os sacos acertam sozinhos no TERMINEI) */
+  const _infA=patioLinhaInfo(alvo);
+  if(alvo.sacksNeed>0&&allocSacks(alvo.key)>=alvo.sacksNeed&&!(_infA.pp&&_infA.pal<_infA.palNeed)){
     patioFlash('warn','✋','ESTE PRODUTO JÁ ESTÁ COMPLETO',`O caminhão já tem todo o ${esc(alvo.produto)} pedido.<br>Não precisa deste pallet.`,
       {botao:'NÃO CARREGAR'});
     return 'block';
