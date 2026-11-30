@@ -6067,6 +6067,8 @@ function patioLeitura(txt){
     }
   }
   /* (16/11) no pátio só pergunta "pallet de quantos?" se o sistema NÃO sabe a quantidade do pallet */
+  /* (30/11) NADA TRAVA: pallet sem quantidade no sistema assume o pallet da ordem (ninguém digita) */
+  if(!sacosDoPallet(p)&&_qtdInf[p.id]==null){ const _pp=Number(alvo.palPedido)||palletPadraoDoProduto(alvo.produto)||0; if(_pp>0)_qtdInf[p.id]=_pp; }
   if(precisaQtdPallet(p)&&_qtdInf[p.id]==null&&!sacosDoPallet(p)){ _patioOcupado=true; perguntarQtdPallet(p,()=>{ _patioOcupado=false; beep(patioLeitura(txt)); },true,()=>{ _patioOcupado=false; }); return 'conf'; }
   if(!sacosDoPallet(p)){patioFlash('err','⚠️','PALLET SEM QUANTIDADE NO SISTEMA','Chame o encarregado.',{botao:'ENTENDI'});return 'err';}
   /* (30/11) conta por PALLET também: se a ordem pede 28 e só tem 27 no caminhão, o pallet entra (os sacos acertam sozinhos no TERMINEI) */
@@ -6578,9 +6580,10 @@ function patioSemQrOk(){
   const ls=linhasIncompletas().filter(faltaRigida); let algum=false;
   for(let ix=0;ix<ls.length;ix++){ const l=ls[ix], n=parseInt(document.getElementById('sq-n-'+ix)?.value||'0',10)||0, so=parseInt(document.getElementById('sq-s-'+ix)?.value||'0',10)||0; if(n<=0&&so<=0) continue;
     const bag=ehBagNome(l.produto), pp=bag?1:(Number(l.palPedido)||palletPadraoDoProduto(l.produto)||0), falta=Math.round(l.sacksNeed-allocSacks(l.key));
-    if(n>0&&!pp){ beep('err'); toast('Não sei quantos sacos tem o pallet de '+l.produto+' — informe em sacos soltos.','danger'); return; }
-    const sacos=n*pp+so;
-    if(sacos>falta){ beep('err'); toast(`${l.produto}: informou ${n0(sacos)} sc, mas faltam ${n0(falta)}. Confira.`,'danger'); return; }
+    /* (30/11) NADA TRAVA: informou mais do que falta (ou pallet sem tamanho) → vai só o que falta da ordem */
+    let sacos=n>0&&!pp?falta:n*pp+so;
+    if(sacos>falta)sacos=falta;
+    if(sacos<=0)continue;
     (_avulsos[l.key]=_avulsos[l.key]||[]).push({id:'av'+(++_keySeq),sacos,ton:0,unidade:'sc',motivo:ROT_ANTIGO,pallets:n,soltos:so,lote:'',obs:'Sem QR — informado no fim da carga'});
     l.motivoMenos=null; algum=true; }
   if(!algum){ beep('err'); toast('Informe os pallets/bags sem QR — ou volte e bipe.','warning'); return; }
@@ -6608,6 +6611,8 @@ function patioCompletarSemRotulo(){
   patioFlash('ok','🏷️','COMPLETADO','O que faltou entrou como <b>sem rótulo</b>. Confira e toque em SALVAR CARGA.');
 }
 async function patioSalvar(){
+  /* (30/11) NADA TRAVA: Felisbina sem resposta = foi o que está na ordem (carga = ordem) */
+  _linhasCarr.filter(l=>l.felis&&!felResp(l)&&(Number(l.sacksNeed)||0)>0).forEach(l=>{_avulsos[l.key]=[{id:'av'+(++_keySeq),sacos:Number(l.sacksNeed),ton:0,unidade:'un',motivo:'felisbina',obs:'Produto da Felisbina — sem QR (carregado = ordem)'}];l.felisNao=false;});
   const felPend=_linhasCarr.filter(l=>l.felis&&!felResp(l));
   if(felPend.length){patioFlash('warn','🏪','RESPONDA A FELISBINA',`Toque em ✔ ou ✕ em:<br><b>${felPend.map(l=>esc(String(l.produto||'').replace(/\s*\(Felisbina\)\s*$/i,''))).join('<br>')}</b>`,{botao:'OK'});return;}
   /* (20/11) A ORDEM TEM QUE FECHAR: só finaliza com a quantidade da ordem — bipando ou declarando pallet/bag SEM QR.
