@@ -279,7 +279,21 @@ const un=(p,n)=>ehBag(p)?(n===1?'bag':'bags'):(n===1?'pallet':'pallets');
 let EMP={}, LINHAS=[], PRODUTOS=[], _emHoje=[];
 const prodPorNome=n=>PRODUTOS.find(p=>norm(p.nome)===norm(n))||{nome:n,linhaProduto:'',tag:'XXX'};
 const prodPorId=id=>PRODUTOS.find(p=>p.id===id);
+/* (02/12) linha PARADA (reforma no cronograma de manutenção — manutencao_cronogramas com "REFORMA" no título e hoje no período):
+   o totem não deixa imprimir rótulo nela (28–30/11 e 02/12: operador da Linha 3 imprimiu como Linha 2, que está em reforma até 30/12) */
+let PARADAS={};
+async function carregarParadas(){
+  try{
+    const h=hojeIso();
+    const r=await _supabase.from('manutencao_cronogramas').select('titulo,data_ini,data_fim,linhas_nomes').lte('data_ini',h).gte('data_fim',h).ilike('titulo','%reforma%');
+    if(r.error) return;
+    const m={}; (r.data||[]).forEach(c=>String(c.linhas_nomes||'').split(',').map(x=>x.trim()).filter(Boolean).forEach(n=>{m[norm(n)]={ate:c.data_fim,titulo:c.titulo};}));
+    PARADAS=m;
+  }catch(e){}
+}
+const paradaDe=nome=>PARADAS[norm(nome)]||null;
 async function carregarCadastros(){
+  await carregarParadas();
   const [e,l,p]=await Promise.all([
     _supabase.from('empresa_config').select('nome_fantasia,razao_social,cnpj,ie,rua,numero,bairro,cidade,uf,cep,telefone,logo').limit(1).maybeSingle(),
     _supabase.from('linhas_producao').select('nome,barracao,produtos,status,foto').eq('status','ativo').order('nome'),
@@ -639,12 +653,15 @@ function preCarregarFotos(){
   urls.forEach(u=>{ const im=new Image(); im.decoding='async'; im.src=u; if(im.decode) im.decode().catch(()=>{}); _fotos.push(im); });
 }
 setInterval(()=>{ _fotos.length=0; preCarregarFotos(); },30*60000);
+setInterval(()=>{ carregarParadas().then(()=>{ try{ if(typeof render==='function')render(); }catch(e){} }); },30*60000);
 /* cartão da linha com a foto do cadastro (linhas.html) e só o nome */
 const cartaoLinha=(l,acao,sel)=>`<button class="big linha-card ${l.foto?'com-foto':''} ${sel?'sel':''}" ${l.foto?`style="--img:url('${esc_(l.foto)}')"`:''} onclick="${acao}"><span class="ico">${codLinha(l.nome)}</span><span class="nm">${esc_(l.nome)}</span></button>`;
 /* ── imprimir ── */
 function telaLinha(){
   return trilha()+`<h1 class="q">Para qual linha?</h1><div class="linhas">`+
-    LINHAS.map((l,i)=>cartaoLinha(l,`esc.linha=LINHAS[${i}].nome;ir('produto')`,esc.linha===l.nome)).join('')+
+    LINHAS.map((l,i)=>{const pr=paradaDe(l.nome);
+      if(pr) return `<button class="big linha-card" disabled style="opacity:.45;filter:grayscale(1);cursor:not-allowed;"><span class="ico">${codLinha(l.nome)}</span><span class="nm">${esc_(l.nome)}</span><span style="display:block;margin-top:8px;font-size:clamp(16px,2.6vw,22px);font-weight:800;color:#fde68a;">⛔ PARADA — reforma até ${String(pr.ate).split('-').reverse().slice(0,2).join('/')}</span></button>`;
+      return cartaoLinha(l,`esc.linha=LINHAS[${i}].nome;ir('produto')`,esc.linha===l.nome);}).join('')+
     `</div><div class="actions fixo"><button class="btn btn-back" onclick="ir('inicio')">Voltar</button></div>`;
 }
 function telaProduto(){
