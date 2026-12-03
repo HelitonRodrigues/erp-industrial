@@ -346,6 +346,7 @@ body.patio-on #toast-container>*{pointer-events:auto;}
         <input type="month" class="form-input" id="fl-mes" style="width:170px;display:none;" onchange="renderFechamentos()">
         <input type="date" class="form-input" id="fl-ini" style="width:150px;display:none;" onchange="renderFechamentos()">
         <input type="date" class="form-input" id="fl-fim" style="width:150px;display:none;" onchange="renderFechamentos()">
+        <button class="btn btn-secondary" onclick="abrirRelFech()" title="Relação de todos os fechamentos — escolha mês, período, dia ou tudo, e imprima ou salve em PDF">📄 PDF / Imprimir</button>
       </div>
       <div class="table-wrap">
         <table>
@@ -2119,6 +2120,128 @@ function renderFechamentos(){
       '<button class="btn btn-ghost btn-sm" title="Enviar no WhatsApp" onclick="whatsFech(\''+f.id+'\')">💬</button>'+
       (f.status==='fechado'&&!lan&&sobe?'<button class="btn btn-ghost btn-sm" style="color:#b45309;" title="Reabrir (libera as cargas)" onclick="reabrirFech(\''+f.id+'\')">↩️</button>':'')+
     '</div></td></tr>';}).join('');
+}
+
+/* ── RELAÇÃO DOS FECHAMENTOS em PDF (mês / período / dia / tudo) ── */
+let _rfMd='mes',_rfSit='fech';
+function abrirRelFech(){
+  const forn={};_fechs.forEach(f=>{const k=f.fornecedor_id||f.fornecedor_nome;if(k&&!forn[k])forn[k]=f.fornecedor_nome||'—';});
+  const ops=Object.entries(forn).sort((x,y)=>x[1].localeCompare(y[1]));
+  const ov=document.createElement('div');ov.className='modal-overlay';ov.id='m-rel-fech';
+  const bt=(g,k,l,on)=>'<button type="button" data-m="'+k+'" class="'+(on?'on':'')+'" onclick="rfSet(\''+g+'\',\''+k+'\')">'+l+'</button>';
+  ov.innerHTML='<div class="modal" style="max-width:560px;"><div class="modal-header"><div class="modal-title">📄 Relação dos fechamentos</div><button class="modal-close" onclick="document.getElementById(\'m-rel-fech\').remove()">✕</button></div>'+
+    '<label class="form-label">Quais datas</label><div class="per-md" id="rf-md">'+bt('md','mes','Mês',_rfMd==='mes')+bt('md','per','Período',_rfMd==='per')+bt('md','dia','Dia',_rfMd==='dia')+bt('md','tudo','Tudo',_rfMd==='tudo')+'</div>'+
+    '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">'+
+      '<input type="month" class="form-input" id="rf-mes" style="width:180px;" value="'+mesAtual()+'">'+
+      '<input type="date" class="form-input" id="rf-ini" style="width:160px;display:none;" value="'+mesAtual()+'-01">'+
+      '<input type="date" class="form-input" id="rf-fim" style="width:160px;display:none;" value="'+hoje()+'">'+
+      '<input type="date" class="form-input" id="rf-dia" style="width:160px;display:none;" value="'+hoje()+'">'+
+    '</div>'+
+    '<div style="font-size:11.5px;color:#64748b;margin-top:4px;">Entra o fechamento cujo período de cargas cai nessas datas.</div>'+
+    '<label class="form-label" style="margin-top:14px;">Situação</label><div class="sit-ch" id="rf-sit">'+bt('sit','fech','Todos fechados',_rfSit==='fech')+bt('sit','nao','🔴 Não lançadas',_rfSit==='nao')+bt('sit','lan','✅ Lançadas',_rfSit==='lan')+bt('sit','can','Cancelados',_rfSit==='can')+'</div>'+
+    '<label class="form-label" style="margin-top:14px;">Fornecedor</label><select class="form-input" id="rf-forn"><option value="">Todos</option>'+ops.map(([k,n])=>'<option value="'+esc(k)+'">'+esc(n)+'</option>').join('')+'</select>'+
+    '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:18px;"><button class="btn btn-secondary" onclick="document.getElementById(\'m-rel-fech\').remove()">Cancelar</button><button class="btn btn-primary" id="rf-ok" onclick="pdfRelFech()">📄 Gerar PDF</button></div></div>';
+  document.body.appendChild(ov);rfSet('md',_rfMd);
+}
+function rfSet(g,k){
+  if(g==='md'){_rfMd=k;document.querySelectorAll('#rf-md button').forEach(b=>b.classList.toggle('on',b.dataset.m===k));
+    document.getElementById('rf-mes').style.display=k==='mes'?'':'none';
+    ['rf-ini','rf-fim'].forEach(i=>document.getElementById(i).style.display=k==='per'?'':'none');
+    document.getElementById('rf-dia').style.display=k==='dia'?'':'none';}
+  else{_rfSit=k;document.querySelectorAll('#rf-sit button').forEach(b=>b.classList.toggle('on',b.dataset.m===k));}
+}
+async function pdfRelFech(){
+  let ini=null,fim=null,titPer='Todos os fechamentos';
+  if(_rfMd==='mes'){const m=document.getElementById('rf-mes').value;if(!m)return toast('Escolha o mês.','warning');ini=m+'-01';fim=fimDoMes(m);
+    titPer=new Date(m+'-15T12:00').toLocaleDateString('pt-BR',{month:'long',year:'numeric'}).toUpperCase();}
+  if(_rfMd==='per'){ini=document.getElementById('rf-ini').value;fim=document.getElementById('rf-fim').value;if(!ini||!fim)return toast('Escolha as duas datas.','warning');if(fim<ini)[ini,fim]=[fim,ini];titPer=dbr(ini)+' a '+dbr(fim);}
+  if(_rfMd==='dia'){ini=fim=document.getElementById('rf-dia').value;if(!ini)return toast('Escolha o dia.','warning');titPer='Dia '+dbr(ini);}
+  const fornK=document.getElementById('rf-forn').value, fornN=fornK?document.getElementById('rf-forn').selectedOptions[0].text:'Todos';
+  const btn=document.getElementById('rf-ok');btn.disabled=true;btn.textContent='Gerando...';
+  try{
+    let q=_supabase.from('lenha_fechamentos').select('*').order('periodo_ini',{ascending:true}).order('numero',{ascending:true}).limit(5000);
+    if(ini)q=q.gte('periodo_fim',ini);if(fim)q=q.lte('periodo_ini',fim);
+    const {data,error}=await db(q,'carregar fechamentos do relatório');if(error)throw error;
+    const ok=f=>f.status==='fechado';
+    const lista=(data||[]).filter(f=>(!fornK||(f.fornecedor_id||f.fornecedor_nome)===fornK)&&
+      (_rfSit==='nao'?ok(f)&&!fLancada(f):_rfSit==='lan'?ok(f)&&fLancada(f):_rfSit==='fech'?ok(f):f.status==='cancelado'));
+    if(!lista.length){toast('Nenhum fechamento com essas escolhas.','warning');return;}
+    const sitNome={fech:'Todos fechados',nao:'Não lançadas',lan:'Lançadas',can:'Cancelados'}[_rfSit];
+    const {jsPDF}=window.jspdf;
+    const doc=new jsPDF({unit:'mm',format:'a4',orientation:'landscape'});
+    const PW=297,M=10,{nome,end,cid,cnpj}=_empCab(),logo=await logoPNG();
+    const u=(typeof getUser==='function')?getUser():null;
+    const geradoEm='Gerado em '+new Date().toLocaleString('pt-BR')+(u&&u.nome?' por '+u.nome:'');
+    const R=v=>({content:v,styles:{halign:'right'}});
+    const cab=()=>{
+      let tx=M;
+      if(logo&&logo.url){const h=14,lw=Math.max(8,Math.min(40,h*(logo.prop||1)));try{doc.addImage(logo.url,'PNG',M,7,lw,h);tx=M+lw+4;}catch(e){}}
+      doc.setFont('helvetica','bold');doc.setFontSize(11);doc.setTextColor(4,45,77);doc.text(nome,tx,12.5);
+      doc.setFont('helvetica','normal');doc.setFontSize(7);doc.setTextColor(90);if(end)doc.text(end,tx,16.5);doc.text([cid,cnpj].filter(Boolean).join('   -   '),tx,20);
+      doc.setFont('helvetica','bold');doc.setFontSize(12);doc.setTextColor(4,45,77);doc.text('RELAÇÃO DOS FECHAMENTOS DE LENHA',PW-M,12.5,{align:'right'});
+      doc.setFont('helvetica','normal');doc.setFontSize(8);doc.setTextColor(60);doc.text(titPer,PW-M,17.5,{align:'right'});
+      doc.setDrawColor(4,45,77);doc.setLineWidth(0.6);doc.line(M,23,PW-M,23);
+    };
+    const soma=(l,k)=>l.reduce((t,f)=>t+(Number(f[k])||0),0);
+    const nao=lista.filter(f=>ok(f)&&!fLancada(f)),lan=lista.filter(f=>ok(f)&&fLancada(f));
+    const tC=soma(lista,'qtd_cargas'),tM=soma(lista,'total_m3'),tV=soma(lista,'valor_total');
+    cab();
+    doc.setFont('helvetica','normal');doc.setFontSize(8);doc.setTextColor(40);
+    doc.text(['Datas: '+titPer,'Situação: '+sitNome,'Fornecedor: '+fornN].join('     ·     '),M,29);
+    const kp=[['FECHAMENTOS',String(lista.length)],['CARGAS',String(tC)],['VOLUME (m3)',nf(tM,2)],['VALOR TOTAL',brl(tV)],
+      ['NÃO LANÇADAS',nao.length+'  ·  '+brl(soma(nao,'valor_total'))],['LANÇADAS',lan.length+'  ·  '+brl(soma(lan,'valor_total'))]];
+    const kw=(PW-2*M-5*3)/6;
+    kp.forEach(([l,v],i)=>{const x=M+i*(kw+3),y=32;
+      doc.setFillColor(i===4?254:i===5?240:244,i===4?242:i===5?253:247,i===4?242:i===5?244:250);doc.setDrawColor(203,213,225);doc.setLineWidth(0.3);doc.rect(x,y,kw,13,'FD');
+      doc.setFont('helvetica','normal');doc.setFontSize(6.5);doc.setTextColor(100);doc.text(l,x+3,y+4.5);
+      doc.setFont('helvetica','bold');doc.setFontSize(i>=4?9:12);doc.setTextColor(4,45,77);doc.text(v,x+3,y+10.8);});
+    const sit=f=>f.status==='cancelado'?'CANCELADO':fLancada(f)?'LANÇADA':'NÃO LANÇADA';
+    const nota=f=>fLancada(f)?((f.nf_tipo||'Nota')+' '+(f.nf_numero||'')+(f.nf_lancada_em?'\n'+new Date(f.nf_lancada_em).toLocaleDateString('pt-BR'):'')):'—';
+    doc.autoTable({
+      startY:49,theme:'grid',
+      head:[['Nº','FORNECEDOR','PERÍODO DAS CARGAS','FECHADO EM','CARGAS','TOTAL (m3)','PREÇO/m3','VALOR','SITUAÇÃO','NOTA']],
+      body:lista.map(f=>[f.numero||'—',f.fornecedor_nome||'—',dbr(f.periodo_ini)+' a '+dbr(f.periodo_fim),
+        (f.created_at?new Date(f.created_at).toLocaleDateString('pt-BR'):'—')+(f.assin_almox_nome?'\n'+f.assin_almox_nome:''),
+        String(f.qtd_cargas||0),nf(f.total_m3,2),brl(f.preco_m3),brl(f.valor_total),sit(f),nota(f)]),
+      foot:[['','TOTAL ('+lista.length+' fechamentos)','','',R(String(tC)),R(nf(tM,2)),'',R(brl(tV)),'','']],
+      showFoot:'lastPage',
+      headStyles:{fillColor:[4,45,77],textColor:[201,255,100],fontSize:7.2,halign:'center'},
+      footStyles:{fillColor:[240,244,248],textColor:[4,45,77],fontStyle:'bold',fontSize:8.2},
+      bodyStyles:{fontSize:7.6,cellPadding:1.6,textColor:[20,30,45]},
+      alternateRowStyles:{fillColor:[248,250,252]},
+      columnStyles:{0:{cellWidth:26},2:{cellWidth:36},3:{cellWidth:30},4:{halign:'right',cellWidth:16},5:{halign:'right',cellWidth:22,fontStyle:'bold'},
+        6:{halign:'right',cellWidth:22},7:{halign:'right',cellWidth:28,fontStyle:'bold'},8:{halign:'center',cellWidth:24},9:{cellWidth:28}},
+      margin:{left:M,right:M,top:28,bottom:14},
+      didParseCell:d=>{if(d.section!=='body'||d.column.index!==8)return;const f=lista[d.row.index];
+        d.cell.styles.fontStyle='bold';d.cell.styles.textColor=f.status==='cancelado'?[120,120,120]:fLancada(f)?[21,128,61]:[220,38,38];},
+      didDrawPage:d=>{if(d.pageNumber>1)cab();},
+    });
+    // resumo por fornecedor
+    const pf={};lista.forEach(f=>{const o=pf[f.fornecedor_nome||'—']||(pf[f.fornecedor_nome||'—']={n:0,c:0,m:0,v:0,vn:0});
+      o.n++;o.c+=Number(f.qtd_cargas)||0;o.m+=Number(f.total_m3)||0;o.v+=Number(f.valor_total)||0;if(ok(f)&&!fLancada(f))o.vn+=Number(f.valor_total)||0;});
+    const lf=Object.entries(pf).sort((a,b)=>b[1].v-a[1].v);
+    let y=(doc.lastAutoTable?doc.lastAutoTable.finalY:60)+8;
+    if(y>170){doc.addPage();cab();y=30;}
+    doc.setFont('helvetica','bold');doc.setFontSize(9);doc.setTextColor(4,45,77);doc.text('RESUMO POR FORNECEDOR',M,y);
+    doc.autoTable({startY:y+2,theme:'grid',tableWidth:200,
+      head:[['FORNECEDOR','FECHAMENTOS','CARGAS','VOLUME (m3)','VALOR','A LANÇAR (sem nota)']],
+      body:lf.map(([k,o])=>[k,String(o.n),String(o.c),nf(o.m,2),brl(o.v),o.vn?brl(o.vn):'—']),
+      foot:[['TOTAL',R(String(lista.length)),R(String(tC)),R(nf(tM,2)),R(brl(tV)),R(brl(soma(nao,'valor_total')))]],showFoot:'lastPage',
+      headStyles:{fillColor:[4,45,77],textColor:[201,255,100],fontSize:7.2},
+      footStyles:{fillColor:[240,244,248],textColor:[4,45,77],fontStyle:'bold',fontSize:8},
+      bodyStyles:{fontSize:7.8,cellPadding:1.6},
+      columnStyles:{1:{halign:'right'},2:{halign:'right'},3:{halign:'right',fontStyle:'bold'},4:{halign:'right',fontStyle:'bold'},5:{halign:'right'}},
+      margin:{left:M,right:M,top:28,bottom:14},didDrawPage:d=>{if(d.pageNumber>1)cab();}});
+    const tot=doc.getNumberOfPages();
+    for(let i=1;i<=tot;i++){doc.setPage(i);doc.setDrawColor(203,213,225);doc.setLineWidth(0.3);doc.line(M,200,PW-M,200);
+      doc.setFont('helvetica','normal');doc.setFontSize(7);doc.setTextColor(120);doc.text(geradoEm,M,204);doc.text('Página '+i+' de '+tot,PW-M,204,{align:'right'});}
+    doc.setProperties({title:'Fechamentos de lenha — '+titPer});
+    const w=window.open(doc.output('bloburl'),'_blank');
+    if(!w)doc.save('fechamentos-lenha_'+(ini||'tudo')+(fim&&fim!==ini?'_a_'+fim:'')+'.pdf');
+    document.getElementById('m-rel-fech').remove();
+    if(typeof addLog==='function')addLog('EXPORT','LENHA',null,'Relação PDF de fechamentos — '+titPer+' ('+lista.length+')');
+  }catch(e){toast('Falha ao gerar o PDF: '+(e.message||e),'danger');}
+  finally{if(document.getElementById('rf-ok')){btn.disabled=false;btn.textContent='📄 Gerar PDF';}}
 }
 
 /* ── subir a nota do fechamento (NF-e, NFS-e ou NF) → LANÇADA ── */
