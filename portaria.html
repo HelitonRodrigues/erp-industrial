@@ -365,6 +365,7 @@ tr.mi-sel td{background:#f0fdf4;}
 .dv-h{display:flex;gap:8px;align-items:center;padding:10px 14px;background:#042D4D;color:#fff}.dv-h .dv-t{font-size:14px}
 .dv-f{flex:1;border:0;width:100%;background:#f1f5f9}
 #m-docs,#m-ordem,#m-qr{z-index:1250!important}
+.badge-amostra{background:#ede9fe;color:#6d28d9;}
 </style>
 </head>
 <body>
@@ -386,8 +387,9 @@ tr.mi-sel td{background:#f0fdf4;}
     <div class="page-header-left"><h1>Portaria</h1><p>Chegada dos caminhões, fila por ordem de chegada, ordem de carregamento e pesagem</p></div>
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
       <span class="relogio" id="relogio">--:--</span>
-      <button class="btn btn-secondary" onclick="showTab('ordens');document.getElementById('arq-ordem').click()">📄 Importar ordem</button>
+      <button class="btn btn-secondary" onclick="_modoAmostra=false;showTab('ordens');document.getElementById('arq-ordem').click()">📄 Importar ordem</button>
       <button class="btn btn-secondary" onclick="linkIntegracaoAvulso()" title="Link do vídeo de integração BPF para mandar ao motorista antes de ele chegar">📲 Link de integração</button>
+      <button class="btn btn-secondary" data-perm="portaria:create" onclick="abrirAmostra()" title="Ordem que é só AMOSTRA (Correios): sobe a NF e dá baixa — sem fila, balança nem carregamento" style="border-color:#7c3aed;color:#6d28d9;">📦 Registrar amostra</button>
       <button class="btn btn-primary" data-perm="portaria:create" onclick="abrirChegada()">＋ Registrar chegada</button>
     </div>
   </div>
@@ -412,6 +414,7 @@ tr.mi-sel td{background:#f0fdf4;}
     <div class="unid-board" id="unid-board"></div>
     <div class="sec-tit"><h3>Caminhões na portaria</h3><span>🟢 carregando · 🟡 aguardando (ordem de chegada) · 🔴 sem ordem · clique na ordem para ver</span></div>
     <div class="fila-lista" id="fila"></div>
+    <div id="amostras-dia"></div>
   </div>
 
   <!-- ══════════ ORDENS ══════════ -->
@@ -436,6 +439,7 @@ tr.mi-sel td{background:#f0fdf4;}
           <option value="em_carregamento">Em carregamento</option>
           <option value="carregado">Carregado (pesar saída)</option>
           <option value="finalizado">Finalizadas</option>
+          <option value="amostra">📦 Amostras despachadas</option>
           <option value="">Todas</option>
         </select>
         <button class="btn btn-secondary" onclick="carregarTudo(true)">🔄 Atualizar</button>
@@ -601,6 +605,7 @@ tr.mi-sel td{background:#f0fdf4;}
         <tbody id="fe-body"></tbody>
       </table></div>
     </div>
+    <div id="fe-amostras"></div>
     <div class="fe-grupos" id="fe-grupos"></div>
   </div>
 
@@ -1035,7 +1040,7 @@ const VEICULOS=['Truck','Toco','Carreta LS','Bitrem','Rodotrem','Vanderleia','3/
 const ST={sem_ordem:{t:'Sem ordem',c:'#ef4444',b:'badge-danger'},aguardando:{t:'Aguardando',c:'#f59e0b',b:'badge-warning'},
           carregando:{t:'Carregando',c:'#22c55e',b:'badge-success'},finalizado:{t:'Saiu',c:'#94a3b8',b:'badge-gray'}};
 const SIT_ORD={esperando:['Esperando caminhão','badge-info'],fila:['Caminhão na fila','badge-warning'],em_carregamento:['Em carregamento','badge-success'],
-               carregado:['Carregado · pesar saída','badge-success'],finalizado:['Finalizada','badge-gray']};
+               carregado:['Carregado · pesar saída','badge-success'],finalizado:['Finalizada','badge-gray'],amostra:['📦 Amostra despachada','badge-amostra']};
 const CORES_ENTREGA=['#1F6FD1','#5E8C00','#B45309','#7C3AED','#0E7490','#BE185D','#4D7C0F','#9A3412','#334155','#A16207'];
 /* (20/11) TUDO ABRE NA FRENTE: romaneio, certificado, NF, PDF da ordem e impressões abrem num visualizador por cima da tela
    (não em outra aba). Vale para todo window.open da Portaria — inclusive o do certificados.js. WhatsApp continua abrindo fora. */
@@ -1073,7 +1078,7 @@ const TESSERACT='https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.
 let _veic=[], _ordens=[], _itens=[], _mot=[], _cargas=[], _hist=[], _aba='fila', _carregando=false;
 let _cfora=[];   // (26/11) 🚧 cargas fora da fábrica abertas
 let _prodFel=[];   // produtos da Felisbina — não têm QR (o Carregamento não pede bipagem)
-let _troca=null;   // (16/11) 🔄 mudar a carga: {portId,ordemId,numero,placa,em} — a ordem nova SUBSTITUI a do caminhão
+let _troca=null, _modoAmostra=false;   // (16/11) 🔄 mudar a carga: {portId,ordemId,numero,placa,em} — a ordem nova SUBSTITUI a do caminhão
 let _imp=null, _impArq=null, _impUrl=null, _unidades=[], _pesoPallet=28, _cfgLida=false, _prodErp=[], _aliases=[];
 let _ch={id:null,tem:true,ordemId:null,motId:null}, _vi={portId:null,ordemId:null}, _in={portId:null,fura:null}, _sa={portId:null}, _mt={id:null};
 
@@ -1198,6 +1203,7 @@ function resumoOrdem(o){
 }
 function situacaoOrdem(o){
   const st=o.status||'recebido';
+  if(o.amostra)return 'amostra';
   if(st==='finalizado')return 'finalizado'; if(st==='carregado')return 'carregado'; if(st==='em_carregamento')return 'em_carregamento';
   return portDaOrdem(o)?'fila':'esperando';
 }
@@ -1214,7 +1220,7 @@ const motoristaPorNome=n=>_mot.find(m=>normNome(m.nome)===normNome(n))||_mot.fin
 
 /* ── render geral ───────────────────────────────────────────────────────── */
 function renderTudo(){
-  renderKpis(); renderUnidades(); renderFila();
+  renderKpis(); renderUnidades(); renderFila(); renderAmostrasDia();
   if(_aba==='ordens')renderOrdens(); if(_aba==='motoristas')renderMotoristas();
 }
 function renderKpis(){
@@ -1391,7 +1397,7 @@ function produtoErpDoItem(i){
 function renderOrdens(){
   const f=document.getElementById('filtro-ord').value, b=normNome(document.getElementById('busca-ord').value);
   let l=_ordens.slice();
-  if(f==='abertas')l=l.filter(o=>situacaoOrdem(o)!=='finalizado'); else if(f)l=l.filter(o=>situacaoOrdem(o)===f);
+  if(f==='abertas')l=l.filter(o=>!['finalizado','amostra'].includes(situacaoOrdem(o))); else if(f)l=l.filter(o=>situacaoOrdem(o)===f);
   if(b)l=l.filter(o=>{const r=resumoOrdem(o);return normNome([o.numero,o.motorista,o.placa,o.transportadora,...r.cli,...r.cid].join(' ')).includes(b);});
   document.getElementById('ord-body').innerHTML=l.length?l.map(o=>{const r=resumoOrdem(o), s=situacaoOrdem(o), v=portDaOrdem(o);
     return `<tr class="ord-row" onclick="verOrdem('${o.id}')"><td><b style="color:var(--primary);">${esc(o.numero)}</b>${o.arquivo_path?' <span title="PDF anexado">📎</span>':''}</td>
@@ -1452,7 +1458,7 @@ function verOrdem(id){
   const cab=[['Motorista',o.motorista],['Placa',o.placa],['Transportadora',o.transportadora],['Caminhão',o.caminhao],['Paletes',r.plt],['Bags',o.bags],
     ['Sacos',nf(r.sacos)],['Emissão',o.data_emissao],['Ordem criada',o.ordem_criada_em?dtBr(o.ordem_criada_em):null],
     ['Da ordem até a chegada',o.ordem_criada_em&&v?durTxt(Date.parse(v.hora_chegada)-Date.parse(o.ordem_criada_em)):null],['Da ordem até a saída',o.ordem_criada_em&&v&&v.hora_saida?durTxt(Date.parse(v.hora_saida)-Date.parse(o.ordem_criada_em)):null],['Pallets carregados',pc||null],['Liberada p/ carregar',o.liberado_em?dtBr(o.liberado_em)+(o.liberado_por?' · '+o.liberado_por:''):null],
-    ['Caminhão na portaria',v?`${v.placa} · chegou ${dtBr(v.hora_chegada)}`:null]].filter(x=>x[1]!=null&&x[1]!=='');
+    ['Caminhão na portaria',v?`${v.placa} · chegou ${dtBr(v.hora_chegada)}`:null],['📦 Amostra despachada',o.amostra?dtBr(o.amostra_em)+(o.amostra_por?' · '+o.amostra_por:''):null]].filter(x=>x[1]!=null&&x[1]!=='');
   document.getElementById('mo-corpo').innerHTML=`
     <div class="v-info" style="margin-top:0;background:#f8fafc;border-radius:12px;padding:12px;">${cab.map(c=>`<div><small>${c[0]}</small><b>${esc(c[1])}</b></div>`).join('')}</div>
     <div id="mo-carga"></div>
@@ -1471,7 +1477,9 @@ function verOrdem(id){
   ac.push(`<button class="btn btn-secondary" onclick="imprimirOrdem('${o.id}')">🖨️ Imprimir</button>`);
   if(!pc)ac.unshift(`<button class="btn btn-ghost" style="color:#dc2626;margin-right:auto;" onclick="excluirOrdem('${o.id}')">🗑️ Excluir ordem</button>`);
   if(v&&['em_carregamento','carregado'].includes(s))ac.push(`<button class="btn btn-secondary" data-perm="portaria:edit" onclick="closeModal('m-ordem');mudarCarga('${v.id}')">🔄 Mudar a carga (subir ordem nova)</button>`);
-  if(s==='esperando')ac.push(`<button class="btn btn-primary" onclick="closeModal('m-ordem');abrirChegada({ordemId:'${o.id}'})">🚚 Registrar chegada com esta ordem</button>`);
+  if(s==='esperando')ac.push(`<button class="btn btn-secondary" style="border-color:#7c3aed;color:#6d28d9;" onclick="closeModal('m-ordem');abrirAmostra('${o.id}')">📦 É amostra — registrar</button>`,`<button class="btn btn-primary" onclick="closeModal('m-ordem');abrirChegada({ordemId:'${o.id}'})">🚚 Registrar chegada com esta ordem</button>`);
+  if(s==='amostra'){ac.push(`<button class="btn btn-ghost" data-perm="portaria:edit" style="color:#b45309;" onclick="desfazerAmostra('${o.id}')">↩ Desfazer amostra</button>`);
+    amostraNfsHtml(o).then(h=>{const el=document.getElementById('mo-cert'); if(el)el.innerHTML=h;});}
   else ac.push(`<button class="btn btn-primary" onclick="closeModal('m-ordem')">Fechar</button>`);
   document.getElementById('mo-acoes').innerHTML=ac.join('');
   document.getElementById('m-ordem').classList.remove('hidden');
@@ -1589,7 +1597,7 @@ async function pecasOcr(canvas){
   }finally{await w.terminate();}
 }
 function cancelarImportacao(){
-  _imp=null;_impArq=null;_troca=null; if(_impUrl){URL.revokeObjectURL(_impUrl);_impUrl=null;}
+  _imp=null;_impArq=null;_troca=null;_modoAmostra=false; if(_impUrl){URL.revokeObjectURL(_impUrl);_impUrl=null;}
   document.getElementById('imp-conf').classList.add('hidden'); document.getElementById('imp-conf').innerHTML='';
   document.getElementById('drop').classList.remove('hidden');
 }
@@ -1609,6 +1617,7 @@ function renderConferencia(){
       <span style="flex:1;">🔄 <b>MUDANDO A CARGA</b> do caminhão <b>${esc(_troca.placa)}</b>: esta ordem <b>substitui a ordem ${esc(_troca.numero)}</b>. O Carregamento muda junto — o que já foi bipado continua, se o produto ainda estiver na ordem.</span>
       <button class="btn btn-ghost btn-sm" onclick="_troca=null;renderConferencia()">✕ Não é troca</button></div>`:''}
     ${avisos.map(a=>`<div class="aviso">⚠️ ${esc(a)}</div>`).join('')}
+    ${_modoAmostra?'<div class="aviso" style="background:#f5f3ff;border-color:#c4b5fd;color:#5b21b6;font-weight:700;">📦 AMOSTRA — sem carregamento. Confira e salve; em seguida suba a NF.</div>':''}
     ${!avisos.length?'<div class="aviso ok">✅ Tudo lido. Confira e salve.</div>':''}
     <div class="conf-grid">
       <div>
@@ -1631,7 +1640,8 @@ function renderConferencia(){
         ${ehPdf?`<iframe src="${_impUrl}#toolbar=0&view=FitH" style="width:100%;height:640px;border:0;" title="PDF da ordem"></iframe>`:`<img src="${_impUrl}" style="width:100%;display:block;" alt="Print da ordem">`}</div></details>
     <div class="modal-footer" style="padding-top:14px;">
       <button class="btn btn-secondary" onclick="cancelarImportacao()">Cancelar</button>
-      ${_troca?`<button class="btn btn-primary" id="imp-btn1" onclick="salvarOrdem(false)">🔄 Trocar a carga do ${esc(_troca.placa)}</button>`
+      ${_modoAmostra?`<button class="btn btn-primary" id="imp-btn1" style="background:#7c3aed;border-color:#7c3aed;" onclick="salvarOrdem('amostra')">📦 Salvar e registrar amostra</button>`
+       :_troca?`<button class="btn btn-primary" id="imp-btn1" onclick="salvarOrdem(false)">🔄 Trocar a carga do ${esc(_troca.placa)}</button>`
        :`<button class="btn btn-secondary" id="imp-btn1" onclick="salvarOrdem(false)">💾 Salvar ordem</button>
       <button class="btn btn-primary" id="imp-btn2" onclick="salvarOrdem(true)">💾 Salvar e registrar chegada</button>`}
     </div>`;
@@ -1789,7 +1799,7 @@ async function gravarOrdem(registrar){
   if(itens.some(i=>!i.produto||!(parseFloat(i.quantidade)>0))){toast('Toda linha precisa de produto e quantidade.','warning');return;}
   const ja=_ordens.find(o=>String(o.numero)===numero);
   if(ja&&!['esperando','fila'].includes(situacaoOrdem(ja))){toast(`A ordem ${numero} já está ${SIT_ORD[situacaoOrdem(ja)][0].toLowerCase()} — não dá para substituir.`,'warning');return;}
-  const bts=['imp-btn1','imp-btn2'].map(id=>document.getElementById(id)); bts.forEach(b=>b.disabled=true);
+  const bts=['imp-btn1','imp-btn2'].map(id=>document.getElementById(id)); bts.forEach(b=>{if(b)b.disabled=true;});
   try{
     // 1) arquivo original no Storage (se falhar, a ordem é salva mesmo assim)
     let arquivo_path=ja?ja.arquivo_path:null;
@@ -1820,7 +1830,9 @@ async function gravarOrdem(registrar){
     }
     addLog(ja?'UPDATE':'CREATE','PORTARIA',numero,`Ordem ${numero} ${ja?'atualizada':'importada'} (${row.origem}) — ${itens.length} itens, ${nf(sacos)} un.`);
     toast(`Ordem ${numero} ${ja?'atualizada':'salva'}.`,'success');
+    const _eraAmostra=registrar==='amostra';
     cancelarImportacao(); await carregarTudo();
+    if(_eraAmostra){ abrirAmostra(rom.id); return; }
     // (17/11) caminhão JÁ na fila sem ordem, com a mesma placa ou o mesmo motorista: liga a ordem nele sozinho
     //         (antes o porteiro salvava e precisava de alguém para vincular; "registrar chegada" abria uma chegada nova)
     if(!portDaOrdem(rom)){
@@ -2806,7 +2818,7 @@ function renderMotoristas(){
       <td style="white-space:nowrap;text-align:right;" onclick="event.stopPropagation()"><button class="btn btn-ghost btn-sm" title="Visualizar" onclick="verMotorista('${m.id}')">👁️</button><button class="btn btn-ghost btn-sm" title="Editar" onclick="abrirMotorista('${m.id}')">✏️</button><button class="btn btn-ghost btn-sm" style="color:#dc2626;" title="Excluir" onclick="_mt={id:'${m.id}'};excluirMotorista()">🗑️</button></td></tr>`;}).join('')
     :'<tr><td colspan="10"><div class="empty-state" style="padding:26px;"><div class="empty-icon">👤</div><h3>Nenhum motorista</h3><p>Eles entram sozinhos ao registrar a chegada ou importar a ordem.</p></div></td></tr>';
   // motoristas das ordens abertas que ainda não estão no cadastro
-  const pend=[...new Map(_ordens.filter(o=>o.motorista&&situacaoOrdem(o)!=='finalizado'&&!motoristaPorNome(o.motorista)).map(o=>[normNome(o.motorista),o])).values()];
+  const pend=[...new Map(_ordens.filter(o=>o.motorista&&!['finalizado','amostra'].includes(situacaoOrdem(o))&&!motoristaPorNome(o.motorista)).map(o=>[normNome(o.motorista),o])).values()];
   document.getElementById('mot-pend').innerHTML=pend.length?`<div class="aviso info" style="margin-bottom:14px;">👤 <b>${pend.length} motorista(s) das ordens abertas</b> ainda não estão no cadastro:
     ${pend.slice(0,8).map(o=>`<button class="btn btn-secondary btn-sm" style="margin:4px 4px 0 0;" onclick="abrirMotorista(null,'${o.id}')">＋ ${esc(o.motorista)}</button>`).join('')}</div>`:'';
 }
@@ -2994,7 +3006,15 @@ async function carregarFechamento(){
   const kp={caminhoes:linhas.length,toneladas:linhas.reduce((a,l)=>a+(Number(l.produto_t)||0),0),pallets:linhas.reduce((a,l)=>a+(Number(l.pallets)||0),0),
     permanencia:med(linhas.map(l=>Date.parse(l.saida)-Date.parse(l.chegada))),espera:med(linhas.filter(l=>l.inicio).map(l=>Date.parse(l.inicio)-Date.parse(l.chegada))),
     carregando:med(linhas.filter(l=>l.inicio).map(l=>Date.parse(l.saida)-Date.parse(l.inicio))),totUn};
-  _fe={dia,linhas,grupos,kp,raw:saidas,fechamento:(pf.data||[])[0]||null,geradoEm:new Date().toISOString()};
+  /* (03/12) 📦 amostras despachadas no dia — contadas SEPARADO das cargas (sem caminhão, sem balança) */
+  let amostras=[];
+  try{ const ra=await _supabase.from('romaneios').select('*').eq('amostra',true).gte('amostra_em',ini.toISOString()).lt('amostra_em',fim.toISOString()).order('amostra_em');
+    amostras=ra.data||[];
+    if(amostras.length){ const nn=amostras.map(a=>a.numero);
+      const [ia,na]=await Promise.all([_supabase.from('romaneio_itens').select('numero,cliente,cidade,pedido,produto,produto_erp,quantidade').in('numero',nn),_supabase.from('portaria_nfs').select('ordem,cliente,numero,arquivo_path').in('ordem',nn)]);
+      amostras.forEach(a=>{a._itens=(ia.data||[]).filter(i=>String(i.numero)===String(a.numero)); a._nfs=(na.data||[]).filter(n=>String(n.ordem)===String(a.numero));}); } }catch(e){console.warn('[portaria] amostras do dia:',e);}
+  kp.amostras=amostras.length;
+  _fe={dia,linhas,grupos,kp,amostras,raw:saidas,fechamento:(pf.data||[])[0]||null,geradoEm:new Date().toISOString()};
   renderFechamento();
 }
 function ehFelisNome(n){n=String(n||'');return /\(Felisbina\)\s*$/i.test(n)||_prodFel.some(f=>normNome(f.nome)===normNome(n));}
@@ -3020,7 +3040,16 @@ function renderFechamento(){
     kk(nf(k.totUn.T||0,2)+' t','Granel','','#B45309')+
     kk(nf(k.pallets),'Pallets','descontados na balança','#94a3b8')+
     kk(durTxt(k.permanencia),'Tempo na fábrica','média chegada → saída','#f59e0b')+
-    kk(durTxt(k.espera),'Espera na fila','média chegada → início','#ef4444');
+    kk(durTxt(k.espera),'Espera na fila','média chegada → início','#ef4444')+
+    (k.amostras?kk(k.amostras,'📦 Amostras','despachadas · sem carregamento','#7c3aed'):'');
+  document.getElementById('fe-amostras').innerHTML=(f.amostras||[]).length?`<div class="card" style="margin-bottom:16px;border-left:6px solid #7c3aed;">
+    <div class="sec-tit"><h3>📦 Amostras despachadas</h3><span>${f.amostras.length} ordem(ns) · não entram nos caminhões nem nas toneladas</span></div>
+    <div class="table-wrap"><table class="fe-tab"><thead><tr><th>Hora</th><th>Ordem</th><th>Transportadora</th><th>Cliente / pedido</th><th>Produtos</th><th>NF</th><th>Por</th></tr></thead><tbody>
+    ${f.amostras.map(a=>`<tr style="cursor:pointer" onclick="if(!event.target.closest('span[onclick]'))verOrdem('${a.id}')"><td class="num">${hm(a.amostra_em)}</td><td><b>${esc(a.numero)}</b></td><td style="font-size:12px;">${esc(a.transportadora||'—')}</td>
+      <td style="font-size:12.5px;">${[...new Map(a._itens.map(i=>[normNome(i.cliente||''),i])).values()].map(i=>`${esc(i.cliente||'—')} <span style="color:#64748b;">· ${esc(i.pedido||'')}</span>`).join('<br>')}</td>
+      <td><div class="fe-prods">${a._itens.map(i=>`<span>${esc(i.produto_erp||i.produto||'')} <b>${nf(parseFloat(i.quantidade)||0)}</b></span>`).join('')}</div></td>
+      <td>${a._nfs.map(n=>`<span class="badge badge-success" style="cursor:pointer;" onclick="amNfAbrir(${jsqNf(n.arquivo_path||'')})">📄 ${esc(n.numero)}</span>`).join(' ')||'—'}</td><td style="font-size:12px;">${esc(a.amostra_por||'')}</td></tr>`).join('')}
+    </tbody></table></div></div>`:'';
   const fz=f.fechamento;
   document.getElementById('fe-status').innerHTML=fz?`<span class="badge badge-success">🔒 Fechado</span> por <b>${esc(fz.fechado_por||'—')}</b> em ${dtBr(fz.fechado_em)}${fz.caminhoes!==k.caminhoes?` <span class="badge badge-warning">teve ${k.caminhoes-fz.caminhoes>0?'+':''}${k.caminhoes-fz.caminhoes} saída(s) depois — refaça</span>`:''}`
     :`<span class="badge badge-gray">Em aberto</span> ${hoje?'— feche no fim do expediente':''}`;
@@ -3158,6 +3187,10 @@ async function imprimirFechamento(){
     <td class="n">${hm(l.chegada)}</td><td class="n">${hm(l.saida)}</td><td class="n">${l.pallets??'—'}</td><td class="n">${l.tara!=null?nf(l.tara,2):'—'}</td><td class="n">${l.bruto!=null?nf(l.bruto,2):'—'}</td><td class="n"><b>${l.produto_t!=null?nf(l.produto_t,2)+' t':'—'}</b></td>
     <td class="p">${Object.entries(l.prods).map(([n,p])=>`<span>${E(n)} <b>${fmtUn(p.qtd,p.un)}</b></span>`).join('')||'—'}</td></tr>`).join('')||'<tr><td colspan="14">Nenhum caminhão saiu neste dia.</td></tr>'}
   <tr class="tot"><td colspan="9">Total</td><td class="n">${nf(k.pallets)}</td><td></td><td></td><td class="n">${nf(k.toneladas,2)} t</td><td></td></tr></tbody></table>
+  ${(f.amostras||[]).length?`<div class="sec">📦 Amostras despachadas (sem carregamento — fora dos totais)</div>
+  <table><thead><tr><th>Hora</th><th>Ordem</th><th>Transportadora</th><th>Cliente / pedido</th><th>Produtos</th><th>NF</th></tr></thead><tbody>
+  ${f.amostras.map(a=>`<tr><td>${hm(a.amostra_em)}</td><td><b>${E(a.numero)}</b></td><td>${E(String(a.transportadora||'').slice(0,26))}</td><td>${[...new Map(a._itens.map(i=>[normNome(i.cliente||''),i])).values()].map(i=>E(i.cliente||'')+' · '+E(i.pedido||'')).join('<br>')}</td>
+    <td class="p">${a._itens.map(i=>`<span>${E(i.produto_erp||i.produto||'')} <b>${nf(parseFloat(i.quantidade)||0)}</b></span>`).join('')}</td><td>${a._nfs.map(n=>E(n.numero)).join(', ')||'—'}</td></tr>`).join('')}</tbody></table>`:''}
   <div class="sec">Resumo por grupo de produto</div>
   <div class="gr">${gs.map(([g,ps])=>{const lst=Object.entries(ps).sort((a,b)=>b[1].qtd-a[1].qtd),un=[...new Set(lst.map(x=>x[1].un))];
     return `<div><h3>${E(g)}</h3><table><thead><tr><th>Produto</th><th>Un.</th><th class="n">Qtd.</th></tr></thead><tbody>${lst.map(([n,p])=>`<tr><td>${E(n)}</td><td>${p.un}</td><td class="n">${nf(p.qtd,p.un==='T'?2:0)}</td></tr>`).join('')}
@@ -4177,6 +4210,128 @@ function miExportar(){
   const csv='\ufeff'+linhas.map(r=>r.map(c=>{c=String(c==null?'':c);return /[;"\n]/.test(c)?'"'+c.replace(/"/g,'""')+'"':c;}).join(';')).join('\n');
   const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
   a.download=`minerio_${miMat().toLowerCase()}_${document.getElementById('mi-mes').value}.csv`; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+}
+
+/* ══════════ (03/12) 📦 AMOSTRA — ordem que NÃO carrega (Correios, "AMOSTRA GRÁTIS") ══════════
+   O porteiro escolhe a ordem (ou anexa o PDF dela), sobe o PDF da NF de cada cliente e despacha.
+   A ordem fica finalizada com amostra=true; o gatilho tg_prog_romaneio_amostra (migração 204) baixa os pedidos
+   na Programação (origem 'amostra'). Sem fila, balança, carregamento, laudo ou estoque. A NF vai para portaria_nfs
+   (portaria_id nulo, obs 'AMOSTRA') e aparece no portal do representante pelo número do pedido. */
+let _am=null;
+const ehCorreios=o=>/correio|\bECT\b/i.test(o.transportadora||'');
+function abrirAmostra(ordemId){
+  if(!guardAction(MOD,'create'))return;
+  document.getElementById('am-ov')?.remove();
+  const ov=document.createElement('div'); ov.id='am-ov'; ov.className='modal-overlay'; ov.style.zIndex=1200;
+  const fechar=`document.getElementById('am-ov').remove()`;
+  if(!ordemId){
+    const l=ordensEsperando().slice().sort((a,b)=>ehCorreios(b)-ehCorreios(a)||String(b.importado_em||'').localeCompare(String(a.importado_em||'')));
+    ov.innerHTML=`<div class="modal" style="max-width:640px;width:96vw;">
+      <div class="modal-header"><div class="modal-title">📦 Registrar amostra</div><button class="modal-close" onclick="${fechar}">✕</button></div>
+      <div class="aviso" style="background:#f5f3ff;border-color:#c4b5fd;color:#5b21b6;">Amostra <b>não carrega</b>: sem fila, balança nem carregamento. Escolha a ordem e suba a <b>NF (PDF)</b>.</div>
+      <button class="btn btn-primary" style="width:100%;padding:14px;font-size:15px;margin:6px 0 12px;background:#7c3aed;border-color:#7c3aed;" onclick="${fechar};_modoAmostra=true;showTab('ordens');document.getElementById('arq-ordem').click()">📄 Anexar o PDF da ordem</button>
+      <div style="font-size:12px;font-weight:800;color:#64748b;margin-bottom:6px;">OU ESCOLHA UMA ORDEM QUE JÁ ESTÁ NO SISTEMA (esperando caminhão)</div>
+      <div style="max-height:52vh;overflow:auto;">${l.length?l.map(o=>{const r=resumoOrdem(o);return `<div class="card" style="padding:10px 12px;margin-bottom:8px;cursor:pointer;${ehCorreios(o)?'border:2px solid #a78bfa;background:#faf5ff;':''}" onclick="abrirAmostra('${o.id}')">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><b style="color:var(--primary);font-size:15px;">Ordem ${esc(o.numero)}</b>${ehCorreios(o)?'<span class="badge badge-amostra">📦 Correios</span>':''}<span style="color:#64748b;font-size:12px;margin-left:auto;">${esc(o.data_emissao||'')}</span></div>
+        <div style="font-size:13px;">${esc(r.cli.join(' · ')||'—')}</div><div style="font-size:11.5px;color:#64748b;">${esc(o.transportadora||'')}${o.motorista?' · '+esc(o.motorista):''}</div></div>`;}).join('')
+        :'<div class="aviso info">Nenhuma ordem esperando caminhão. Use <b>📄 Anexar o PDF da ordem</b>.</div>'}</div></div>`;
+    document.body.appendChild(ov); return;
+  }
+  const o=ordemPorId(ordemId); if(!o){toast('Ordem não encontrada.','warning');return;}
+  const st=situacaoOrdem(o);
+  if(st!=='esperando'){toast(`A ordem ${o.numero} está "${SIT_ORD[st][0]}" — só ordem esperando caminhão vira amostra.`,'warning');return;}
+  const m={}; resumoOrdem(o).it.forEach(i=>{const k=normNome(i.cliente||'—'); const c=m[k]=m[k]||{cliente:i.cliente||'—',cidade:i.cidade||'',pedidos:new Set(),prods:[]};
+    if(i.pedido)c.pedidos.add(String(i.pedido).trim()); c.prods.push(`${i.produto_erp||i.produto||''} — ${nf(parseFloat(i.quantidade)||0)}`);});
+  _am={o,cl:Object.values(m).map(c=>({...c,arquivo:null,lido:null,emissao:null,peds:[]}))};
+  ov.innerHTML=`<div class="modal" style="max-width:720px;width:96vw;">
+    <div class="modal-header"><div class="modal-title">📦 Amostra — ordem ${esc(o.numero)}</div><button class="modal-close" onclick="${fechar}">✕</button></div>
+    <div class="aviso" style="background:#f5f3ff;border-color:#c4b5fd;color:#5b21b6;font-weight:700;">📦 AMOSTRA — sem carregamento · ${esc(o.transportadora||'')}</div>
+    ${_am.cl.map((c,k)=>`<div class="card" style="padding:12px 14px;margin-bottom:10px;">
+      <div><b style="font-size:15px;">${esc(c.cliente)}</b>${c.cidade?` <span style="color:#64748b;font-size:12.5px;">· ${esc(c.cidade)}</span>`:''}</div>
+      <div style="font-size:12px;color:#64748b;margin:2px 0 8px;">Pedido ${esc([...c.pedidos].join(', ')||'—')} · ${c.prods.map(esc).join(' · ')}</div>
+      <div style="display:grid;grid-template-columns:1fr 150px;gap:8px;align-items:end;">
+        <div class="form-group" style="margin:0;"><label class="form-label">PDF da NF <span class="req">*</span></label><input type="file" id="am-arq-${k}" class="form-input" accept="application/pdf,.pdf" onchange="amLer(${k},this.files[0])"></div>
+        <div class="form-group" style="margin:0;"><label class="form-label">Nº da NF <span class="req">*</span></label><input id="am-num-${k}" class="form-input" inputmode="numeric" style="font-weight:800;font-size:16px;"></div></div>
+      <div id="am-leu-${k}" style="font-size:12px;margin-top:4px;"></div></div>`).join('')}
+    <div id="am-err" class="aviso erro hidden"></div>
+    <div class="modal-footer"><button class="btn btn-secondary" onclick="${fechar}">Cancelar</button>
+      <button class="btn btn-primary" id="am-ok" style="background:#7c3aed;border-color:#7c3aed;" onclick="despacharAmostra()">✔ Despachar amostra</button></div></div>`;
+  document.body.appendChild(ov);
+}
+async function amLer(k,f){
+  const c=_am&&_am.cl[k], leu=document.getElementById('am-leu-'+k); if(!c)return;
+  c.arquivo=null; c.lido=null; c.peds=[]; c.emissao=null; if(!f){leu.textContent='';return;}
+  if(!/pdf/i.test(f.type)&&!/\.pdf$/i.test(f.name)){leu.innerHTML='<span style="color:#b91c1c;">⚠️ Envie o <b>PDF</b> da NF.</span>';document.getElementById('am-arq-'+k).value='';return;}
+  c.arquivo=f; leu.textContent='Lendo o PDF…';
+  try{
+    const txt=(await pecasDoPdf(f)).map(p=>p.s).join(' ');
+    const d=nfDaChave(nfAcharChave(txt)); c.lido=d;
+    c.peds=[...new Set([...txt.matchAll(/Pedido\s*N[ºo°.]*\s*:?\s*([A-Z]\d{2}[A-Z0-9]{3,4})/gi)].map(m=>m[1].toUpperCase()))];
+    const emi=(txt.match(/DATA\s+DE\s+EMISS[ÃA]O\s*(\d{2}\/\d{2}\/\d{4})/i)||[])[1]; c.emissao=emi?emi.split('/').reverse().join('-'):(d?d.emissao:null);
+    if(d)document.getElementById('am-num-'+k).value=d.numero;
+    const meus=[...c.pedidos].map(x=>x.toUpperCase()), outro=c.peds.length&&meus.length&&!c.peds.some(x=>meus.includes(x));
+    leu.innerHTML=(d?`✅ <b>NF ${esc(d.numero)}</b> série ${esc(d.serie)}${emi?' · emitida '+esc(emi):''}${c.peds.length?' · pedido '+esc(c.peds.join(', ')):''}`:'⚠️ Não achei a chave no PDF — <b>digite o número da NF</b>.')
+      +(outro?`<div class="aviso erro" style="margin-top:6px;">⚠️ Esta NF é do pedido <b>${esc(c.peds.join(', '))}</b> — este cliente é o pedido <b>${esc(meus.join(', '))}</b>. Confira se não trocou as NFs.</div>`:'');
+  }catch(e){leu.innerHTML='⚠️ Não consegui ler o PDF — <b>digite o número da NF</b>.';}
+}
+async function despacharAmostra(){
+  if(!_am||!guardAction(MOD,'create'))return;
+  const err=document.getElementById('am-err'), o=_am.o, falha=t=>{err.innerHTML=t;err.classList.remove('hidden');};
+  err.classList.add('hidden');
+  for(const [k,c] of _am.cl.entries()){
+    c.numero=String(document.getElementById('am-num-'+k).value||'').replace(/\D/g,'');
+    if(!c.arquivo)return falha(`Suba o PDF da NF de <b>${esc(c.cliente)}</b>.`);
+    if(!c.numero)return falha(`Informe o número da NF de <b>${esc(c.cliente)}</b>.`);
+  }
+  if(!(await erpConfirm(`Despachar a ordem ${o.numero} como AMOSTRA? Os pedidos saem da programação e a ordem fica concluída — sem carregamento.`,{titulo:'📦 Despachar amostra',ok:'Despachar'})))return;
+  const b=document.getElementById('am-ok'); b.disabled=true; b.textContent='Enviando…';
+  try{
+    const quem=quemSou()||'Portaria';
+    for(const c of _am.cl){
+      if(c.salvo)continue;
+      const path=`portaria-nfs/${o.numero}/${Date.now()}_AMOSTRA_NF${c.numero}.pdf`;
+      const up=await _supabase.storage.from('documentos').upload(path,c.arquivo,{upsert:false,contentType:'application/pdf'});
+      if(up.error)return falha('Não enviou o PDF da NF de '+esc(c.cliente)+': '+esc(up.error.message));
+      const d=c.lido&&c.lido.numero===c.numero?c.lido:null;
+      const ins=await _supabase.from('portaria_nfs').insert({portaria_id:null,ordem:o.numero,cliente:c.cliente,pedido:[...c.pedidos].join(', ')||null,numero:c.numero,
+        serie:d?d.serie:null,chave:d?d.chave:null,emissao:c.emissao,cnpj_emit:d?d.cnpj:null,arquivo_path:path,arquivo_nome:c.arquivo.name,enviado_por:quem,obs:'AMOSTRA'});
+      if(ins.error){ await _supabase.storage.from('documentos').remove([path]);
+        return falha(/duplicate|unique/i.test(ins.error.message)?`A NF ${esc(c.numero)} (${esc(c.cliente)}) já foi anexada antes.`:'Não salvou a NF: '+esc(ins.error.message)); }
+      c.salvo=true;
+    }
+    const agora=new Date();
+    const r=await db(_supabase.from('romaneios').update({amostra:true,amostra_em:agora.toISOString(),amostra_por:quem,status:'finalizado',
+      data_hora_saida:agora.toLocaleString('pt-BR'),atualizado_em:agora.toISOString()}).eq('id',o.id),'despachar amostra');
+    if(r.error)return;
+    addLog('UPDATE','PORTARIA',o.numero,`📦 Ordem ${o.numero} despachada como AMOSTRA — NF ${_am.cl.map(c=>c.numero).join(', ')}`);
+    document.getElementById('am-ov')?.remove(); _am=null;
+    toast(`📦 Amostra da ordem ${o.numero} despachada.`,'success'); await carregarTudo();
+  }finally{ if(document.getElementById('am-ok')){b.disabled=false;b.textContent='✔ Despachar amostra';} }
+}
+async function desfazerAmostra(id){
+  if(!guardAction(MOD,'edit'))return;
+  const o=ordemPorId(id); if(!o||!o.amostra)return;
+  if(!(await erpConfirm(`Desfazer a amostra da ordem ${o.numero}? A ordem volta a "esperando caminhão", os pedidos voltam para a programação e as NFs anexadas na amostra saem.`,{titulo:'↩ Desfazer amostra',perigo:true,ok:'Desfazer'})))return;
+  const {data:ns}=await _supabase.from('portaria_nfs').select('id,arquivo_path').eq('ordem',o.numero).is('portaria_id',null).eq('obs','AMOSTRA');
+  const r=await db(_supabase.from('romaneios').update({amostra:false,amostra_em:null,amostra_por:null,status:'recebido',data_hora_saida:null,atualizado_em:new Date().toISOString()}).eq('id',o.id),'desfazer amostra');
+  if(r.error)return;
+  if(ns&&ns.length){ await _supabase.from('portaria_nfs').delete().in('id',ns.map(n=>n.id)); const ps=ns.map(n=>n.arquivo_path).filter(Boolean); if(ps.length)await _supabase.storage.from('documentos').remove(ps); }
+  addLog('UPDATE','PORTARIA',o.numero,`↩ Amostra desfeita — ordem ${o.numero}`);
+  closeModal('m-ordem'); toast(`Amostra da ordem ${o.numero} desfeita.`,'success'); await carregarTudo();
+}
+async function amostraNfsHtml(o){
+  const {data}=await _supabase.from('portaria_nfs').select('id,cliente,numero,serie,arquivo_path').eq('ordem',o.numero).order('enviado_em');
+  return `<div class="aviso" style="background:#f5f3ff;border-color:#c4b5fd;color:#5b21b6;">📦 <b>Amostra despachada</b> ${dtBr(o.amostra_em)}${o.amostra_por?' · '+esc(o.amostra_por):''} — sem carregamento.
+    <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;">${(data||[]).map(n=>`<span class="badge badge-success" style="cursor:pointer;" onclick="amNfAbrir(${jsqNf(n.arquivo_path||'')})">📄 NF ${esc(n.numero)} · ${esc(n.cliente||'')} 👁</span>`).join('')||'sem NF'}</div></div>`;
+}
+async function amNfAbrir(path){ if(!path)return; const {data,error}=await _supabase.storage.from('documentos').createSignedUrl(path,600); if(!error&&data)window.open(data.signedUrl,'_blank'); }
+function renderAmostrasDia(){
+  const el=document.getElementById('amostras-dia'); if(!el)return;
+  const ini=inicioDia(hojeISO()).getTime(), l=_ordens.filter(o=>o.amostra&&o.amostra_em&&Date.parse(o.amostra_em)>=ini).sort((a,b)=>String(b.amostra_em).localeCompare(String(a.amostra_em)));
+  el.innerHTML=l.length?`<div class="sec-tit" style="margin-top:18px;"><h3>📦 Amostras despachadas hoje</h3><span>${l.length} ordem(ns) · sem carregamento · clique para ver a NF</span></div>
+    ${l.map(o=>{const r=resumoOrdem(o);return `<div class="card" style="padding:10px 14px;margin-bottom:8px;border-left:6px solid #7c3aed;cursor:pointer;" onclick="verOrdem('${o.id}')">
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><b style="color:var(--primary);">Ordem ${esc(o.numero)}</b><span class="badge badge-amostra">📦 Amostra</span>
+      <span style="font-size:13px;">${esc(r.cli.join(' · '))}</span><span style="margin-left:auto;font-size:12px;color:#64748b;">${hm(o.amostra_em)}${o.amostra_por?' · '+esc(o.amostra_por):''}</span></div></div>`;}).join('')}`:'';
 }
 
 /* ══════════ (20/11) NFs PENDENTES ══════════
