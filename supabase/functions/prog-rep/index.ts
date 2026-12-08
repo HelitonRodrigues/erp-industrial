@@ -19,6 +19,12 @@
 //  • (25/11, v9) RELATÓRIOS DA PORTARIA (DSM e Intercement) só para conta com prog_rep_contas.relatorios (migração 202):
 //      body {token, rel:{f:'dsm'|'int', ini, fim}} → linhas do período (máx. 400 dias) + dados da empresa para o cabeçalho.
 //      A lista "relatorios" vai na resposta normal para a tela mostrar a aba. Conta sem o código: 403, nada sai.
+//  • (08/12, v11) viagem.notas = recados da portaria (observação + anotações do caminhão).
+//  • (03/12, v10) CAMINHÃO SEM ORDEM no pátio: o porteiro informa cliente e cidade (portaria.cliente_informado/cidade_informada);
+//      o gatilho portaria_rep_informado grava o representante do pedido mais recente desse cliente/cidade em
+//      portaria.representante_informado. Aqui entram SÓ as passagens sem ordem com representante_informado = REP
+//      (sem_ordem:true, cliente/cidade informados). Quando a ordem é vinculada, sai daqui e entra pelo pedido.
+//      + ORDEM CRIADA: viagem.ordem = {numero, criada} (romaneios.ordem_criada_em, lida do cabeçalho do PDF).
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 
 const SITE = "https://erp-industrial-theta.vercel.app";
@@ -100,7 +106,7 @@ async function abrirDoc(doc: any, REP: string) {
       x.peso_kg = null; x.nota_fiscal = null; x.quantidade = null;
       if (lk.romaneio_id) {
         const its = chk(await sb.from("romaneio_itens").select("quantidade,produto_erp,produto").eq("romaneio_id", lk.romaneio_id).eq("pedido", meu), "itens");
-        const nm = (s: any) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+        const nm = (s: any) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").trim();
         const q = its.filter((i: any) => nm(i.produto_erp) === nm(lk.produto)).reduce((a: number, i: any) => a + (parseFloat(i.quantidade) || 0), 0);
         if (q > 0) x.quantidade = q;
       }
@@ -229,11 +235,19 @@ Deno.serve(async (req) => {
       const pidRom: Record<string, string> = {}; ab.forEach((r: any) => pidRom[r.romaneio_id] = r.id);
       const noPatio: Record<string, string> = {};
       ri.forEach((x: any) => { if (meusPedAb.has(x.pedido) && pidRom[x.romaneio_id]) noPatio[x.pedido] = pidRom[x.romaneio_id]; });
-      const ids = [...new Set([...Object.values(noPatio), ...carregados.map((c: any) => c._pid).filter(Boolean)])] as string[];
+      // (03/12) caminhão SEM ORDEM ligado a este representante pelo cliente/cidade que o porteiro informou
+      const so = chk(await sb.from("portaria").select("id").eq("representante_informado", REP).is("hora_saida", null).is("romaneio_id", null).neq("status", "cancelado")
+        .gte("hora_chegada", new Date(Date.now() - 15 * 864e5).toISOString()).limit(50), "sem ordem");
+      const soIds = so.map((x: any) => x.id) as string[];
+      const ids = [...new Set([...Object.values(noPatio), ...carregados.map((c: any) => c._pid).filter(Boolean), ...soIds])] as string[];
       if (ids.length) {
         const T = (x: any) => x ? Date.parse(x) : null, agora = Date.now();
         const proprios: any[] = [];
-        for (let k = 0; k < ids.length; k += 150) proprios.push(...chk(await sb.from("portaria").select("id,placa,nome_motorista,numero_ordem,status,hora_chegada,inicio_carregamento,hora_saida,created_at").in("id", ids.slice(k, k + 150)), "passagens"));
+        for (let k = 0; k < ids.length; k += 150) proprios.push(...chk(await sb.from("portaria").select("id,placa,nome_motorista,numero_ordem,romaneio_id,status,hora_chegada,inicio_carregamento,hora_saida,created_at,cliente_informado,cidade_informada,representante_informado,anotacoes,observacao").in("id", ids.slice(k, k + 150)), "passagens"));
+        // ordem criada (cabeçalho do PDF) de cada passagem com ordem
+        const rids = [...new Set(proprios.map((v: any) => v.romaneio_id).filter(Boolean))] as string[];
+        const romC: Record<string, any> = {};
+        for (let k = 0; k < rids.length; k += 150) chk(await sb.from("romaneios").select("id,numero,ordem_criada_em").in("id", rids.slice(k, k + 150)), "ordens").forEach((r: any) => romC[r.id] = r);
         const t0min = Math.min(...proprios.map((v: any) => T(v.hora_chegada) || agora));
         const todos = chk(await sb.from("portaria").select("id,status,numero_ordem,romaneio_id,hora_chegada,inicio_carregamento,hora_saida,created_at")
           .gte("hora_chegada", new Date(t0min - 7 * 864e5).toISOString()).neq("status", "cancelado").limit(5000), "fila");
@@ -260,8 +274,13 @@ Deno.serve(async (req) => {
           if (k) ev.push({ t: "conferida", em: k.created_at, det: qtxt ? qtxt + " do seu pedido" : "" });
           if (tSai) ev.push({ t: "saida", em: iso(tSai), det: ticket || null });
           ev.sort((a, b) => Date.parse(a.em) - Date.parse(b.em));
+          const ro = v.romaneio_id ? romC[v.romaneio_id] : null;
           return { motorista: v.nome_motorista || null, placa: v.placa || null, chegada: iso(t0), frente: n0, inicio: tIni ? iso(tIni) : null,
             conferida: k ? k.created_at : null, saida: tSai ? iso(tSai) : null, ev,
+            ordem: ro ? { numero: ro.numero || null, criada: ro.ordem_criada_em || null } : null,
+            // (08/12) recados da portaria no caminhão (observação da chegada + anotações) — o representante vê no pátio
+            notas: [...(v.observacao ? [{ txt: v.observacao, por: "Chegada", em: iso(t0) }] : []), ...(Array.isArray(v.anotacoes) ? v.anotacoes : [])]
+              .filter((x: any) => x && x.txt).map((x: any) => ({ txt: String(x.txt).slice(0, 300), por: x.por || null, em: x.em || null })),
             agora: tSai ? null : { frente: tIni ? 0 : naFrente(agora), carregando: !!tIni || v.status === "carregando" } };
         };
         const porId: Record<string, any> = {}; proprios.forEach((v: any) => porId[v.id] = v);
@@ -270,6 +289,11 @@ Deno.serve(async (req) => {
           const c: any = meus.find((x: any) => x.pedido === ped), v = porId[pid]; if (!c || !v) return;
           const vi = viagem(v, c.itens, null); if (!vi) return;
           patio.push({ pedido: c.pedido, cliente: c.cliente, cidade: c.cidade, itens: c.itens, nfs: [], laudos: [], viagem: vi });
+        });
+        soIds.forEach((pid) => {
+          const v = porId[pid]; if (!v || v.romaneio_id || v.hora_saida || v.representante_informado !== REP) return;   // trava: só o dele, só sem ordem
+          const vi = viagem(v, [], null); if (!vi) return;
+          patio.push({ pedido: "SO-" + String(pid).slice(0, 8), sem_ordem: true, cliente: v.cliente_informado || "—", cidade: v.cidade_informada || "", itens: [], nfs: [], laudos: [], viagem: vi });
         });
       }
     } catch (e) { console.error("pátio/viagem", e); }
