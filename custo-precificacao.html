@@ -194,6 +194,9 @@ tr.cp-linha-zerada td{color:#a8b3c2;}
 .cp-calc-auxiliar summary{cursor:pointer;font-size:11.5px;color:var(--primary);font-weight:600;}
 .cp-calc-auxiliar .cp-field-row{margin:6px 0;}
 .cp-modal-box-largo{max-width:92vw;}
+.cp-cap-lnk{color:var(--primary);text-decoration:underline;text-decoration-color:#94a3b8;text-underline-offset:2px;cursor:pointer;}
+.cp-cap-lnk:hover{color:#0369a1;text-decoration-color:#0369a1;}
+.cp-cap-modal tbody tr[onclick]:hover td{background:#eef6ff !important;}
 .cp-modal-body-colunas{display:flex;gap:0;overflow-x:auto;padding:0;}
 .cp-folha-coluna{flex:0 0 260px;padding:16px;border-right:1px solid var(--border);}
 .cp-folha-coluna:last-child{border-right:none;}
@@ -3144,7 +3147,7 @@ async function carregarRealizado(forcar) {
   const r = { chave, periodo: per, ops: [], consumo: [], desgaste: [], diesel: [], precoDiesel: 0, erro: null, carregadoEm: new Date().toISOString() };
   try {
     const [prod, mov, insu, desg, padr, abast, entr] = await Promise.all([
-      selectTodos(_supabase.from('producao').select('id,data,linha,turno,op_numero,produtos_op,consumo_lenha,ht,hp,total_sacos,encarregado,paradas_op').gte('data', per.ini).lte('data', per.fim)),
+      selectTodos(_supabase.from('producao').select('id,data,linha,turno,op_numero,produtos_op,consumo_lenha,ht,hp,total_sacos,encarregado,paradas_op,sacos_analise,sacos_reprovados,motivo_reprovacao,laudo_numero,lote_mp,obs').gte('data', per.ini).lte('data', per.fim)),
       /* (09/12) Consumo de QUALQUER origem: OP + acerto da planilha diária (MANUAL) + perda.
          Antes só lia origem=OP — o stretch, que só entra pela planilha, aparecia R$ 0. */
       selectTodos(_supabase.from('insumos_movimentos').select('insumo_id,data,tipo,quantidade,qtd_teorica,custo_unitario,origem,origem_id,produto,motivo,obs').in('tipo', ['consumo', 'perda']).gte('data', per.ini).lte('data', per.fim)),
@@ -4347,125 +4350,401 @@ function _listaDiasHE(x) {
       <td class="cp-num">${_fmtH(d.ht)}</td><td class="cp-num">${_fmtH(d.hp)}</td><td class="cp-num">${_fmtH(d.apont)}</td>
       <td class="cp-num" style="color:var(--danger);font-weight:700;">+${_fmtH(d.he)}</td></tr>`).join('')}</tbody></table></details>`;
 }
-/* ── Modal de detalhe da capacidade: clique numa linha da tabela ⏱️ ──────────────
-   chave = 'Linha|Turno', 'Linha|*' (todos os turnos da linha) ou '*|*' (fábrica). */
-function abrirModalCapacidade(chave) { state._capModal = chave; render(); }
-function fecharModalCapacidade() { state._capModal = null; render(); }
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && state && state._capModal) fecharModalCapacidade(); });
-function renderModalCapacidade() {
-  const chave = state._capModal;
-  if (!chave || state.tab !== 'real') return '';
-  const cap = _realCapacidade();
-  if (!cap) return '';
-  const [linha, turno] = chave.split('|');
-  const grupos = Object.values(cap).filter((x) => (linha === '*' || x.linha === linha) && (turno === '*' || x.turno === turno))
-    .sort((a, b) => a.linha.localeCompare(b.linha) || a.turno.localeCompare(b.turno));
-  if (!grupos.length) return '';
-  const varios = grupos.length > 1;
-  const titulo = linha === '*' ? 'Fábrica — todos os turnos' : (turno === '*' ? `${linha} — todos os turnos` : `${linha} · ${turno}`);
-  // plano do turno (eficiência e hora extra/dia)
-  const planDe = (x) => {
-    for (const b of (state.blocos || [])) for (const sc of (b.secoes || [])) {
-      if ((b.linhaNome || '') === x.linha && sc.turnoNome === x.turno) return { efic: (Number(sc.eficiencia) || 0) / 100, he: Number(sc.extras) || 0 };
-    }
-    return null;
-  };
-  let T = { dias: 0, parados: 0, jornada: 0, ht: 0, hp: 0, apont: 0, apontJ: 0, he: 0, hePlan: 0, ociosa: 0 };
-  const paradas = {};   // motivo → { n, h, obs:Set }
-  const linhasDia = [];
-  grupos.forEach((x) => {
-    const pl = planDe(x);
-    T.dias += x.nDias; T.parados += x.diasParados.length; T.jornada += x.jornada; T.ht += x.ht; T.hp += x.hp; T.apont += x.apont; T.apontJ += x.apontJ;
-    T.he += x.he; T.ociosa += x.ociosa; T.hePlan += pl ? pl.he * x.nDias : 0;
-    Object.keys(x.dias).sort().forEach((data) => {
-      const d = x.dias[data];
-      d.lista.forEach((o) => (Array.isArray(o.paradas_op) ? o.paradas_op : []).forEach((pp) => {
-        const m = String(pp.motivo || 'SEM MOTIVO').trim().toUpperCase();
-        const h = Number(pp.duracao_h) || (Number(pp.duracao_min) || 0) / 60;
-        const q = paradas[m] = paradas[m] || { n: 0, h: 0, obs: new Set(), produtivas: 0 };
-        q.n += 1; q.h += h; if (pp.conta_trabalhada) q.produtivas += h;
-        if (pp.obs_parada_item) q.obs.add(String(pp.obs_parada_item).trim());
-      }));
-      linhasDia.push({ x, data, d, pl });
-    });
-  });
-  linhasDia.sort((a, b) => a.data.localeCompare(b.data) || a.x.linha.localeCompare(b.x.linha) || a.x.turno.localeCompare(b.x.turno));
-  const efic = T.apont > 0 ? T.ht / T.apont : null;
-  const ocup = T.jornada > 0 ? T.apontJ / T.jornada : null;
-  const pl1 = !varios ? planDe(grupos[0]) : null;
-  const kpi = (rot, val, sub, cor) => `<div style="background:#f1f5f9;border-radius:10px;padding:8px 10px;min-width:104px;flex:1;">
-      <div style="font-size:10px;color:#64748b;text-transform:uppercase;font-weight:700;">${rot}</div>
-      <div style="font-size:17px;font-weight:800;color:${cor || 'var(--primary)'};font-variant-numeric:tabular-nums;">${val}</div>
-      ${sub ? `<div style="font-size:10.5px;color:#64748b;">${sub}</div>` : ''}</div>`;
-  const kpis = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-    ${kpi('Dias com OP', T.dias, T.parados ? `<span style="color:var(--danger);">+${T.parados} parado(s)</span>` : 'nenhum dia parado')}
-    ${kpi('Jornada', _fmtH(T.jornada), 'programada')}
-    ${kpi('H.T', _fmtH(T.ht), 'trabalhadas')}
-    ${kpi('H.P', _fmtH(T.hp), 'paradas')}
-    ${kpi('Efic. real', efic == null ? '—' : fmtPct(efic, 1), pl1 ? 'plano ' + fmtPct(pl1.efic, 0) : 'H.T ÷ apontado', pl1 && efic != null ? (efic + 1e-9 >= pl1.efic ? 'var(--success)' : 'var(--danger)') : null)}
-    ${kpi('Ocupação', ocup == null ? '—' : fmtPct(ocup, 1), 'apontado ÷ jornada')}
-    ${kpi('H. extra', T.he > 0.009 ? '+' + _fmtH(T.he) : '—', 'programada ' + (T.hePlan > 0.009 ? _fmtH(T.hePlan) : '—'), T.he > T.hePlan + 0.009 ? 'var(--danger)' : null)}
-    ${kpi('Ociosa', T.ociosa > 0.009 ? _fmtH(T.ociosa) : '—', 'jornada sem apontamento', T.ociosa > 0.009 ? '#b45309' : null)}
-  </div>`;
+/* ═════════ MODAL DE CAPACIDADE — navegação em camadas (09/12) ═══════════════
+   Recorte (linha/turno) → Dia → OP → Motivo de parada / Encarregado. Cada clique
+   empilha uma tela; "← Voltar" e a trilha no topo desempilham. Tudo sai de
+   state._real (OPs + baixas de insumo do mês) — nenhuma busca nova no banco.
+   chave do recorte = 'Linha|Turno', 'Linha|*' ou '*|*'.
+   ═══════════════════════════════════════════════════════════════════════════ */
+function abrirModalCapacidade(chave) { state._capNav = [{ tipo: 'recorte', chave }]; render(); }
+function capIr(tipo, a, b) { state._capNav = (state._capNav || []).concat([{ tipo, a, b }]); render(); const m = document.querySelector('.cp-cap-modal .cp-modal-box'); if (m) m.scrollTop = 0; }
+function capVoltar(n) { const st = state._capNav || []; state._capNav = n == null ? st.slice(0, -1) : st.slice(0, n + 1); if (!state._capNav.length) state._capNav = null; render(); }
+function fecharModalCapacidade() { state._capNav = null; render(); }
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && state && state._capNav) fecharModalCapacidade(); });
 
-  const situacao = (d) => d.semOP
-    ? '<span class="badge badge-danger" style="font-size:9.5px;">PARADO — sem OP</span>'
-    : (d.jornada === 0 ? '<span class="badge badge-warning" style="font-size:9.5px;">sem expediente</span>' : '<span class="badge badge-success" style="font-size:9.5px;">produziu</span>');
-  const opsHtml = (d) => d.lista.map((o) => {
-    const itens = (Array.isArray(o.produtos_op) ? o.produtos_op : []).map((it) => `${esc(it.produto || it.linha_produto || '?')} <strong>${fmtNum(Number(it.total_sacos) || 0, 0)}</strong>`).join(' · ');
-    const pars = (Array.isArray(o.paradas_op) ? o.paradas_op : []).map((pp) => `<div style="margin-left:10px;color:#9a3412;">⏸ ${esc(pp.h_ini || '')}${pp.h_fim ? '–' + esc(pp.h_fim) : ''} <strong>${esc(pp.motivo || 'sem motivo')}</strong> ${_fmtH(Number(pp.duracao_h) || (Number(pp.duracao_min) || 0) / 60)}${pp.conta_trabalhada ? ' <span class="cp-muted">(conta como trabalhada)</span>' : ''}${pp.obs_parada_item ? ` — <span class="cp-muted">${esc(pp.obs_parada_item)}</span>` : ''}</div>`).join('');
-    return `<div style="margin:2px 0;"><span style="font-family:monospace;font-size:10.5px;">${esc(o.op_numero || '')}</span> · HT ${_fmtH(Number(o.ht) || 0)} · HP ${_fmtH(Number(o.hp) || 0)}${o.encarregado ? ` · <span class="cp-muted">${esc(o.encarregado)}</span>` : ''}<div>${itens}</div>${pars}</div>`;
+const _capEsc = (v) => esc(v).replace(/'/g, '&#39;');
+const _capLink = (txt, tipo, a, b, estilo) => `<a href="javascript:void 0" class="cp-cap-lnk" style="${estilo || ''}" onclick="event.stopPropagation();capIr('${tipo}','${_capEsc(a)}'${b != null ? `,'${_capEsc(b)}'` : ''})">${txt}</a>`;
+function _capOps(chave) {
+  const [linha, turno] = String(chave || '*|*').split('|');
+  return ((state._real || {}).ops || []).filter((o) => (linha === '*' || o.linha === linha) && (turno === '*' || o.turno === turno));
+}
+function _capOpPorNumero(num) { return ((state._real || {}).ops || []).find((o) => o.op_numero === num) || null; }
+const _capParadas = (o) => (Array.isArray(o.paradas_op) ? o.paradas_op : []);
+const _capDurPar = (pp) => Number(pp.duracao_h) || (Number(pp.duracao_min) || 0) / 60;
+function _capItens(o) {
+  return (Array.isArray(o.produtos_op) ? o.produtos_op : []).map((it) => {
+    const bk = _realBucketDoNome(it.linha_produto) || _realBucketDoNome(it.produto);
+    const qtd = _realQtdApontada(bk, Number(it.total_sacos) || 0);
+    return { it, bk, qtd, ton: bk ? qtdParaToneladas(bk, qtd, state.pesos) : 0, un: bk ? UNIDADE_LABEL[bk] : 'un' };
+  });
+}
+const _capTon = (o) => _capItens(o).reduce((a, x) => a + x.ton, 0);
+function _capKpi(rot, val, sub, cor, onclick) {
+  return `<div ${onclick ? `onclick="${onclick}" style="cursor:pointer;` : 'style="'}background:#f1f5f9;border-radius:10px;padding:8px 10px;min-width:104px;flex:1;">
+    <div style="font-size:10px;color:#64748b;text-transform:uppercase;font-weight:700;">${rot}</div>
+    <div style="font-size:17px;font-weight:800;color:${cor || 'var(--primary)'};font-variant-numeric:tabular-nums;">${val}</div>
+    ${sub ? `<div style="font-size:10.5px;color:#64748b;">${sub}</div>` : ''}</div>`;
+}
+const _capKpis = (arr) => `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">${arr.join('')}</div>`;
+const _capH4 = (t, sub) => `<h4 class="cp-h4" style="margin:16px 0 6px;">${t}${sub ? ` <span class="cp-muted" style="font-weight:500;font-size:11px;">${sub}</span>` : ''}</h4>`;
+const _capDiaSem = (d) => DIAS_SEMANA[new Date(d + 'T12:00:00').getDay()];
+
+// Barras por dia: H.T (navy) + H.P (âmbar) empilhadas, linha da jornada; clique abre o dia
+function _capGraficoDias(dias, chave) {
+  if (!dias.length) return '';
+  const W = 760, H = 170, pad = 26, n = dias.length;
+  const max = Math.max(1, ...dias.map((d) => Math.max(d.apont, d.jornada || 0))) * 1.12;
+  const bw = Math.min(46, (W - pad * 2) / n * 0.62), step = (W - pad * 2) / n;
+  const y = (v) => H - 22 - (v / max) * (H - 40);
+  const bars = dias.map((d, i) => {
+    const x = pad + i * step + (step - bw) / 2;
+    const yHT = y(d.ht), yAp = y(d.apont), yJ = d.jornada != null ? y(d.jornada) : null;
+    return `<g style="cursor:pointer" onclick="capIr('dia','${_capEsc(chave)}','${d.data}')"><title>${_fmtDataCurta(d.data)} — HT ${fmtNum(d.ht, 2)}h · HP ${fmtNum(d.hp, 2)}h · jornada ${d.jornada == null ? '—' : fmtNum(d.jornada, 2) + 'h'}${d.he > 0.009 ? ' · extra +' + fmtNum(d.he, 2) + 'h' : ''}${d.semOP ? ' · PARADO' : ''}</title>
+      <rect x="${x - 4}" y="10" width="${bw + 8}" height="${H - 30}" fill="transparent"/>
+      ${d.semOP ? `<rect x="${x}" y="${y(d.jornada || 0)}" width="${bw}" height="${H - 22 - y(d.jornada || 0)}" fill="#fee2e2" stroke="#ef4444" stroke-dasharray="3 2"/>` : ''}
+      <rect x="${x}" y="${yHT}" width="${bw}" height="${H - 22 - yHT}" fill="#042D4D" rx="2"/>
+      <rect x="${x}" y="${yAp}" width="${bw}" height="${yHT - yAp}" fill="#f59e0b"/>
+      ${yJ != null ? `<line x1="${x - 3}" x2="${x + bw + 3}" y1="${yJ}" y2="${yJ}" stroke="#dc2626" stroke-width="2"/>` : ''}
+      ${d.he > 0.009 ? `<text x="${x + bw / 2}" y="${yAp - 4}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#dc2626">+${fmtNum(d.he, 2)}</text>` : ''}
+      <text x="${x + bw / 2}" y="${H - 8}" text-anchor="middle" font-size="10" fill="#475569">${_fmtDataCurta(d.data)}</text></g>`;
   }).join('');
-  const tabDias = `<div class="table-wrap"><table style="font-size:12px;">
-    <thead><tr><th>Dia</th>${varios ? '<th>Linha · Turno</th>' : ''}<th>Situação</th><th class="cp-num">Jornada</th><th class="cp-num">H.T</th><th class="cp-num">H.P</th><th class="cp-num">Apontado</th><th class="cp-num">Efic.</th><th class="cp-num">Extra</th><th class="cp-num">Ociosa</th><th>OPs, produção e paradas</th></tr></thead>
-    <tbody>${linhasDia.map(({ x, data, d }) => {
-      const ef = d.apont > 0 ? d.ht / d.apont : null;
-      return `<tr${d.semOP ? ' style="background:#fef2f2;"' : (d.he > 0.009 ? ' style="background:#fff7ed;"' : '')}>
-        <td style="white-space:nowrap;"><strong>${_fmtDataCurta(data)}</strong> <span class="cp-muted">${DIAS_SEMANA[new Date(data + 'T12:00:00').getDay()].slice(0, 3)}</span></td>
-        ${varios ? `<td style="white-space:nowrap;">${esc(x.linha)} · ${esc(x.turno)}</td>` : ''}
-        <td>${situacao(d)}</td>
-        <td class="cp-num">${d.jornada == null ? '—' : _fmtH(d.jornada)}</td>
-        <td class="cp-num">${_fmtH(d.ht)}</td><td class="cp-num">${_fmtH(d.hp)}</td><td class="cp-num"><strong>${_fmtH(d.apont)}</strong></td>
-        <td class="cp-num">${ef == null ? '—' : fmtPct(ef, 1)}</td>
+  return `<div style="overflow-x:auto;"><svg viewBox="0 0 ${W} ${H}" style="width:100%;min-width:520px;height:auto;font-family:inherit;">${bars}</svg></div>
+    <div style="font-size:11px;color:#64748b;display:flex;gap:14px;flex-wrap:wrap;margin-top:-2px;">
+      <span><span style="display:inline-block;width:10px;height:10px;background:#042D4D;border-radius:2px;"></span> H.T</span>
+      <span><span style="display:inline-block;width:10px;height:10px;background:#f59e0b;border-radius:2px;"></span> H.P</span>
+      <span><span style="display:inline-block;width:12px;height:2px;background:#dc2626;vertical-align:middle;"></span> jornada do turno</span>
+      <span><span style="display:inline-block;width:10px;height:10px;background:#fee2e2;border:1px dashed #ef4444;"></span> dia parado</span>
+      <span>· clique numa barra para abrir o dia</span></div>`;
+}
+
+// Resumos reutilizados pelas telas
+function _capTabelaProducao(ops) {
+  const g = {};
+  ops.forEach((o) => { const its = _capItens(o); const tonOp = its.reduce((a, y) => a + y.ton, 0); its.forEach((x) => {
+    const k = x.it.produto || x.it.linha_produto || '?';
+    const q = g[k] = g[k] || { qtd: 0, ton: 0, ops: new Set(), un: x.un, ht: 0, perda: 0, pallets: 0 };
+    q.qtd += x.qtd; q.ton += x.ton; q.ops.add(o.op_numero); q.perda += Number(x.it.perda_embalagem) || 0;
+    q.pallets += (x.it.pallets || []).reduce((a, pp) => a + (Number(pp.qtd) || 0), 0);
+    // H.T do item quando a OP separa; senão a H.T da OP na proporção da tonelada do item
+    q.ht += x.it.ht != null ? (Number(x.it.ht) || 0) : (Number(o.ht) || 0) * (tonOp > 0 ? x.ton / tonOp : 1 / its.length);
+  }); });
+  const l = Object.entries(g).sort((a, b) => b[1].ton - a[1].ton);
+  if (!l.length) return '<p class="cp-ajuda">Sem produção apontada.</p>';
+  const ht = ops.reduce((a, o) => a + (Number(o.ht) || 0), 0), ton = l.reduce((a, [, q]) => a + q.ton, 0);
+  return `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Produto</th><th class="cp-num">OPs</th><th class="cp-num">Quantidade</th><th class="cp-num">Toneladas</th><th class="cp-num">Pallets</th><th class="cp-num">Perda emb.</th><th class="cp-num">t por hora trab.</th></tr></thead>
+    <tbody>${l.map(([k, q]) => `<tr><td><strong>${esc(k)}</strong></td><td class="cp-num">${q.ops.size}</td><td class="cp-num">${fmtNum(q.qtd, q.un === 'tonelada' ? 2 : 0)} <span class="cp-muted">${esc(q.un)}</span></td><td class="cp-num">${fmtNum(q.ton, 2)}</td><td class="cp-num">${q.pallets ? fmtNum(q.pallets, 0) : '—'}</td><td class="cp-num">${q.perda ? fmtNum(q.perda, 0) : '—'}</td><td class="cp-num">${q.ht > 0 ? fmtNum(q.ton / q.ht, 2) : '—'}</td></tr>`).join('')}
+    <tr style="font-weight:800;background:#f8fafc;"><td>Total</td><td></td><td></td><td class="cp-num">${fmtNum(ton, 2)}</td><td></td><td></td><td class="cp-num">${ht > 0 ? fmtNum(ton / ht, 2) : '—'}</td></tr></tbody></table></div>`;
+}
+function _capTabelaParadas(ops, chave) {
+  const g = {};
+  let tot = 0;
+  ops.forEach((o) => _capParadas(o).forEach((pp) => {
+    const m = String(pp.motivo || 'SEM MOTIVO').trim().toUpperCase();
+    const q = g[m] = g[m] || { n: 0, h: 0, obs: new Set(), dias: new Set() };
+    const h = _capDurPar(pp); q.n += 1; q.h += h; q.dias.add(o.data); tot += h;
+    if (pp.obs_parada_item) q.obs.add(String(pp.obs_parada_item).trim());
+  }));
+  const l = Object.entries(g).sort((a, b) => b[1].h - a[1].h);
+  const hp = ops.reduce((a, o) => a + (Number(o.hp) || 0), 0);
+  if (!l.length) return '<p class="cp-ajuda">Nenhuma parada com motivo apontada.</p>';
+  return `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Motivo <span class="cp-muted" style="font-weight:500;">(clique)</span></th><th class="cp-num">Vezes</th><th class="cp-num">Dias</th><th class="cp-num">Horas</th><th class="cp-num">% das paradas</th><th>O que foi anotado</th></tr></thead>
+    <tbody>${l.map(([m, q]) => `<tr style="cursor:pointer;" onclick="capIr('motivo','${_capEsc(chave)}','${_capEsc(m)}')"><td><strong class="cp-cap-lnk">${esc(m)}</strong></td><td class="cp-num">${q.n}</td><td class="cp-num">${q.dias.size}</td><td class="cp-num">${_fmtH(q.h)}</td>
+      <td class="cp-num">${fmtPct(tot > 0 ? q.h / tot : 0, 1)}<div style="height:5px;background:#e2e8f0;border-radius:3px;margin-top:2px;"><div style="height:5px;width:${tot > 0 ? (q.h / tot * 100).toFixed(1) : 0}%;background:#b45309;border-radius:3px;"></div></div></td>
+      <td style="font-size:11px;" class="cp-muted">${[...q.obs].slice(0, 4).map(esc).join(' · ')}${q.obs.size > 4 ? ` · e mais ${q.obs.size - 4}` : ''}</td></tr>`).join('')}
+    <tr style="font-weight:800;background:#f8fafc;"><td>Total</td><td></td><td></td><td class="cp-num">${_fmtH(tot)}</td><td></td><td class="cp-muted" style="font-weight:500;">H.P das OPs: ${_fmtH(hp)}${Math.abs(tot - hp) > 0.05 ? ' — diferença = paradas sem motivo ou contadas como trabalhadas' : ''}</td></tr></tbody></table></div>`;
+}
+function _capTabelaEncarregados(ops, chave) {
+  const g = {};
+  ops.forEach((o) => {
+    const k = o.encarregado || '(sem encarregado)';
+    const q = g[k] = g[k] || { ops: 0, ht: 0, hp: 0, ton: 0, dias: new Set() };
+    q.ops += 1; q.ht += Number(o.ht) || 0; q.hp += Number(o.hp) || 0; q.ton += _capTon(o); q.dias.add(o.data);
+  });
+  const l = Object.entries(g).sort((a, b) => b[1].ops - a[1].ops);
+  if (!l.length) return '';
+  return `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Encarregado <span class="cp-muted" style="font-weight:500;">(clique)</span></th><th class="cp-num">OPs</th><th class="cp-num">Dias</th><th class="cp-num">H.T</th><th class="cp-num">H.P</th><th class="cp-num">Efic. real</th><th class="cp-num">Toneladas</th><th class="cp-num">t por hora trab.</th></tr></thead>
+    <tbody>${l.map(([k, q]) => `<tr style="cursor:pointer;" onclick="capIr('encarregado','${_capEsc(chave)}','${_capEsc(k)}')"><td><strong class="cp-cap-lnk">${esc(k)}</strong></td><td class="cp-num">${q.ops}</td><td class="cp-num">${q.dias.size}</td><td class="cp-num">${_fmtH(q.ht)}</td><td class="cp-num">${_fmtH(q.hp)}</td>
+      <td class="cp-num">${q.ht + q.hp > 0 ? fmtPct(q.ht / (q.ht + q.hp), 1) : '—'}</td><td class="cp-num">${fmtNum(q.ton, 2)}</td><td class="cp-num">${q.ht > 0 ? fmtNum(q.ton / q.ht, 2) : '—'}</td></tr>`).join('')}</tbody></table></div>`;
+}
+function _capTabelaInsumos(ops) {
+  const nums = new Set(ops.map((o) => o.op_numero).filter(Boolean));
+  const g = {};
+  ((state._real || {}).consumo || []).forEach((c) => {
+    if (!c.op || !nums.has(c.op)) return;
+    const q = g[c.nome] = g[c.nome] || { un: c.unidade, qtd: 0, teo: 0, valor: 0, semCusto: 0 };
+    q.qtd += c.qtd; q.teo += c.qtdTeorica || 0; q.valor += c.qtd * c.custoUnit; if (c.custoFonte !== 'lancamento') q.semCusto += 1;
+  });
+  const l = Object.entries(g).sort((a, b) => b[1].valor - a[1].valor);
+  if (!l.length) return '<p class="cp-ajuda">Nenhuma baixa de insumo ligada a estas OPs.</p>';
+  const tot = l.reduce((a, [, q]) => a + q.valor, 0), ton = ops.reduce((a, o) => a + _capTon(o), 0);
+  return `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Insumo</th><th class="cp-num">Baixado</th><th class="cp-num">Ficha técnica</th><th class="cp-num">Diferença</th><th class="cp-num">R$/un</th><th class="cp-num">Valor</th><th class="cp-num">R$ por t</th></tr></thead>
+    <tbody>${l.map(([k, q]) => {
+      const dif = q.qtd - q.teo;
+      return `<tr><td><strong>${esc(k)}</strong>${q.semCusto ? ` <span class="badge badge-warning" style="font-size:9px;" title="${q.semCusto} lançamento(s) sem custo: usada a média do mês ou o cadastro">custo estimado</span>` : ''}</td>
+      <td class="cp-num">${fmtNum(q.qtd, 2)} <span class="cp-muted">${esc(q.un || '')}</span></td><td class="cp-num">${q.teo ? fmtNum(q.teo, 2) : '—'}</td>
+      <td class="cp-num" style="${Math.abs(dif) > 0.005 && q.teo ? (dif > 0 ? 'color:var(--danger);' : 'color:var(--success);') : ''}">${q.teo && Math.abs(dif) > 0.005 ? (dif > 0 ? '+' : '') + fmtNum(dif, 2) : '—'}</td>
+      <td class="cp-num">${q.qtd ? fmtBRL(q.valor / q.qtd) : '—'}</td><td class="cp-num"><strong>${fmtBRL(q.valor)}</strong></td><td class="cp-num">${ton > 0 ? fmtBRL(q.valor / ton) : '—'}</td></tr>`;
+    }).join('')}
+    <tr style="font-weight:800;background:#f8fafc;"><td>Total das OPs</td><td></td><td></td><td></td><td></td><td class="cp-num">${fmtBRL(tot)}</td><td class="cp-num">${ton > 0 ? fmtBRL(tot / ton) : '—'}</td></tr></tbody></table></div>
+    <p class="cp-ajuda" style="margin-top:4px;">Só as baixas feitas pela OP. Acertos da planilha diária e itens rateados (folha, energia, frete…) estão nas tabelas de insumos do Planejado × Realizado.</p>`;
+}
+function _capListaOps(ops) {
+  return `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>OP <span class="cp-muted" style="font-weight:500;">(clique)</span></th><th>Dia</th><th>Linha · Turno</th><th>Encarregado</th><th>Produto</th><th class="cp-num">Qtd</th><th class="cp-num">t</th><th class="cp-num">H.T</th><th class="cp-num">H.P</th><th class="cp-num">Paradas</th></tr></thead>
+    <tbody>${ops.slice().sort((a, b) => (a.data || '').localeCompare(b.data || '') || (a.turno || '').localeCompare(b.turno || '')).map((o) => {
+      const its = _capItens(o);
+      return `<tr style="cursor:pointer;" onclick="capIr('op','${_capEsc(o.op_numero || '')}')"><td><span class="cp-cap-lnk" style="font-family:monospace;font-size:11px;">${esc(o.op_numero || '—')}</span></td>
+        <td style="white-space:nowrap;">${_fmtDataCurta(o.data)} <span class="cp-muted">${_capDiaSem(o.data).slice(0, 3)}</span></td><td style="white-space:nowrap;">${esc(o.linha || '')} · ${esc(o.turno || '')}</td>
+        <td>${esc(o.encarregado || '—')}</td><td>${its.map((x) => esc(x.it.produto || x.it.linha_produto || '?')).join(', ')}</td>
+        <td class="cp-num">${its.map((x) => fmtNum(x.qtd, x.un === 'tonelada' ? 2 : 0)).join(' + ')}</td><td class="cp-num">${fmtNum(_capTon(o), 2)}</td>
+        <td class="cp-num">${_fmtH(Number(o.ht) || 0)}</td><td class="cp-num">${_fmtH(Number(o.hp) || 0)}</td><td class="cp-num">${_capParadas(o).length || '—'}</td></tr>`;
+    }).join('')}</tbody></table></div>`;
+}
+
+// Linha do tempo do turno no dia: cada OP numa faixa, paradas em âmbar sobre o trabalho
+function _capLinhaDoTempo(ops, data) {
+  const turnoNome = ops[0] && ops[0].turno;
+  const t = (state.turnosReais || []).find((x) => x.nome === turnoNome);
+  const cal = t && t.calendario ? t.calendario[_capDiaSem(data)] : null;
+  const min = (hh) => { const [h, m] = String(hh || '').split(':').map(Number); return isFinite(h) ? h * 60 + (m || 0) : null; };
+  let ini = cal && cal.inicio ? min(cal.inicio) : null, fim = cal && cal.fim ? min(cal.fim) : null;
+  // sem expediente no cadastro: usa o menor/maior horário das paradas
+  if (ini == null || fim == null) {
+    const hs = ops.flatMap((o) => _capParadas(o).flatMap((pp) => [min(pp.h_ini), min(pp.h_fim)])).filter((v) => v != null);
+    if (!hs.length) return '';
+    ini = Math.min(...hs); fim = Math.max(...hs);
+  }
+  if (fim <= ini) fim += 1440;
+  const rel = (m) => { if (m == null) return null; let r = m - ini; if (r < -60) r += 1440; return r; };
+  const dur = fim - ini, W = 760, L = 150, faixa = 26;
+  const xp = (r) => L + Math.max(0, Math.min(dur, r)) / dur * (W - L - 10);
+  const marcas = []; for (let m = Math.ceil(ini / 60) * 60; m <= fim; m += 60) marcas.push(m);
+  const H = 30 + ops.length * (faixa + 8);
+  const lanes = ops.map((o, i) => {
+    const y = 22 + i * (faixa + 8);
+    const pars = _capParadas(o).map((pp) => {
+      const a = rel(min(pp.h_ini)), b = rel(min(pp.h_fim));
+      if (a == null || b == null) return '';
+      return `<rect x="${xp(a)}" y="${y}" width="${Math.max(2, xp(b) - xp(a))}" height="${faixa}" fill="${pp.conta_trabalhada ? '#fcd34d' : '#f59e0b'}"><title>${esc(pp.h_ini)}–${esc(pp.h_fim)} ${esc(pp.motivo || '')} (${fmtNum(_capDurPar(pp), 2)}h)${pp.obs_parada_item ? ' — ' + esc(pp.obs_parada_item) : ''}</title></rect>`;
+    }).join('');
+    return `<text x="0" y="${y + 17}" font-size="10.5" fill="#0f172a" font-family="monospace">${esc(String(o.op_numero || '').slice(-13))}</text>
+      <rect x="${L}" y="${y}" width="${W - L - 10}" height="${faixa}" fill="#042D4D" opacity=".88" rx="3"/>${pars}`;
+  }).join('');
+  const grade = marcas.map((m) => `<line x1="${xp(m - ini)}" x2="${xp(m - ini)}" y1="14" y2="${H - 4}" stroke="#cbd5e1" stroke-dasharray="2 3"/><text x="${xp(m - ini)}" y="10" font-size="9.5" text-anchor="middle" fill="#64748b">${String((m / 60) % 24).padStart(2, '0')}h</text>`).join('');
+  return `<div style="overflow-x:auto;"><svg viewBox="0 0 ${W} ${H}" style="width:100%;min-width:560px;height:auto;">${grade}${lanes}</svg></div>
+    <div style="font-size:11px;color:#64748b;">${ops.length > 1 ? '<strong>A OP não guarda hora de início e fim</strong>: cada faixa mostra o turno inteiro e as paradas daquela OP no horário apontado. ' : ''}Faixa azul = turno trabalhando (${String(Math.floor(ini / 60)).padStart(2, '0')}:${String(ini % 60).padStart(2, '0')}–${String(Math.floor((fim % 1440) / 60)).padStart(2, '0')}:${String(fim % 60).padStart(2, '0')}, cadastro do turno) · âmbar = parada apontada (passe o mouse) · amarelo-claro = parada que conta como trabalhada.</div>`;
+}
+
+/* ---------- telas ---------- */
+function _capTelaRecorte(nav) {
+  const cap = _realCapacidade() || {};
+  const [linha, turno] = nav.chave.split('|');
+  const grupos = Object.values(cap).filter((x) => (linha === '*' || x.linha === linha) && (turno === '*' || x.turno === turno));
+  const ops = _capOps(nav.chave);
+  // dias somados entre os turnos do recorte
+  const porDia = {};
+  grupos.forEach((x) => Object.entries(x.dias).forEach(([data, d]) => {
+    const q = porDia[data] = porDia[data] || { data, ht: 0, hp: 0, apont: 0, jornada: 0, he: 0, ociosa: 0, semOP: true, ops: 0, temJ: false };
+    q.ht += d.ht; q.hp += d.hp; q.apont += d.apont; q.he += d.he; q.ociosa += d.ociosa || 0; q.ops += d.ops;
+    if (d.jornada != null) { q.jornada += d.jornada; q.temJ = true; }
+    if (!d.semOP) q.semOP = false;
+  }));
+  const dias = Object.values(porDia).sort((a, b) => a.data.localeCompare(b.data)).map((d) => ({ ...d, jornada: d.temJ ? d.jornada : null }));
+  const T = grupos.reduce((t, x) => { ['nDias', 'jornada', 'ht', 'hp', 'apont', 'apontJ', 'he', 'ociosa'].forEach((c) => { t[c] += x[c] || 0; }); t.par += x.diasParados.length; return t; },
+    { nDias: 0, jornada: 0, ht: 0, hp: 0, apont: 0, apontJ: 0, he: 0, ociosa: 0, par: 0 });
+  let hePlan = 0, eficPlan = null;
+  grupos.forEach((x) => (state.blocos || []).forEach((b) => (b.secoes || []).forEach((sc) => {
+    if ((b.linhaNome || '') === x.linha && sc.turnoNome === x.turno) { hePlan += (Number(sc.extras) || 0) * x.nDias; if (grupos.length === 1) eficPlan = (Number(sc.eficiencia) || 0) / 100; }
+  })));
+  const efic = T.apont > 0 ? T.ht / T.apont : null, ton = ops.reduce((a, o) => a + _capTon(o), 0);
+  const kp = _capKpis([
+    _capKpi('Dias com OP', T.nDias, T.par ? `<span style="color:var(--danger);">+${T.par} parado(s)</span>` : 'nenhum parado'),
+    _capKpi('Jornada', _fmtH(T.jornada), 'programada'),
+    _capKpi('H.T', _fmtH(T.ht), 'trabalhadas'), _capKpi('H.P', _fmtH(T.hp), 'paradas'),
+    _capKpi('Efic. real', efic == null ? '—' : fmtPct(efic, 1), eficPlan != null ? 'plano ' + fmtPct(eficPlan, 0) : 'H.T ÷ apontado', eficPlan != null && efic != null ? (efic + 1e-9 >= eficPlan ? 'var(--success)' : 'var(--danger)') : null),
+    _capKpi('Ocupação', T.jornada > 0 ? fmtPct(T.apontJ / T.jornada, 1) : '—', 'apontado ÷ jornada'),
+    _capKpi('H. extra', T.he > 0.009 ? '+' + _fmtH(T.he) : '—', 'programada ' + (hePlan > 0.009 ? _fmtH(hePlan) : '—'), T.he > hePlan + 0.009 ? 'var(--danger)' : null),
+    _capKpi('Ociosa', T.ociosa > 0.009 ? _fmtH(T.ociosa) : '—', 'jornada sem apontar', T.ociosa > 0.009 ? '#b45309' : null),
+    _capKpi('Produção', fmtNum(ton, 1) + ' t', T.ht > 0 ? fmtNum(ton / T.ht, 2) + ' t por hora trab.' : ''),
+    _capKpi('OPs', ops.length, 'ver lista ↓'),
+  ]);
+  const tabDias = `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Dia <span class="cp-muted" style="font-weight:500;">(clique)</span></th><th>Situação</th><th class="cp-num">Jornada</th><th class="cp-num">H.T</th><th class="cp-num">H.P</th><th class="cp-num">Apontado</th><th class="cp-num">Efic.</th><th class="cp-num">Extra</th><th class="cp-num">Ociosa</th><th class="cp-num">OPs</th><th class="cp-num">t</th></tr></thead>
+    <tbody>${dias.map((d) => {
+      const opsDia = ops.filter((o) => o.data === d.data);
+      const tonD = opsDia.reduce((a, o) => a + _capTon(o), 0);
+      const sit = d.semOP ? '<span class="badge badge-danger" style="font-size:9.5px;">PARADO</span>' : (d.jornada === 0 ? '<span class="badge badge-warning" style="font-size:9.5px;">sem expediente</span>' : '<span class="badge badge-success" style="font-size:9.5px;">produziu</span>');
+      return `<tr style="cursor:pointer;${d.semOP ? 'background:#fef2f2;' : (d.he > 0.009 ? 'background:#fff7ed;' : '')}" onclick="capIr('dia','${_capEsc(nav.chave)}','${d.data}')">
+        <td style="white-space:nowrap;"><strong class="cp-cap-lnk">${_fmtDataCurta(d.data)}</strong> <span class="cp-muted">${_capDiaSem(d.data).slice(0, 3)}</span></td><td>${sit}</td>
+        <td class="cp-num">${d.jornada == null ? '—' : _fmtH(d.jornada)}</td><td class="cp-num">${_fmtH(d.ht)}</td><td class="cp-num">${_fmtH(d.hp)}</td><td class="cp-num"><strong>${_fmtH(d.apont)}</strong></td>
+        <td class="cp-num">${d.apont > 0 ? fmtPct(d.ht / d.apont, 1) : '—'}</td>
         <td class="cp-num" style="${d.he > 0.009 ? 'color:var(--danger);font-weight:800;' : ''}">${d.he > 0.009 ? '+' + _fmtH(d.he) : '—'}</td>
         <td class="cp-num" style="${d.ociosa > 0.009 ? 'color:#b45309;font-weight:700;' : ''}">${d.ociosa > 0.009 ? _fmtH(d.ociosa) : '—'}</td>
-        <td style="min-width:280px;font-size:11px;">${d.semOP ? '<span class="cp-muted">Dia de trabalho no calendário do plano, nenhuma OP apontada neste turno.</span>' : opsHtml(d)}</td>
-      </tr>`;
+        <td class="cp-num">${d.ops || '—'}</td><td class="cp-num">${tonD ? fmtNum(tonD, 2) : '—'}</td></tr>`;
     }).join('')}</tbody></table></div>`;
-
-  const listaPar = Object.entries(paradas).sort((a, b) => b[1].h - a[1].h);
-  const totPar = listaPar.reduce((a, [, q]) => a + q.h, 0);
-  const tabPar = listaPar.length ? `<div class="table-wrap"><table style="font-size:12px;">
-    <thead><tr><th>Motivo</th><th class="cp-num">Vezes</th><th class="cp-num">Horas</th><th class="cp-num">% das paradas</th><th>O que foi anotado</th></tr></thead>
-    <tbody>${listaPar.map(([m, q]) => `<tr><td><strong>${esc(m)}</strong></td><td class="cp-num">${q.n}</td><td class="cp-num">${_fmtH(q.h)}</td>
-      <td class="cp-num">${totPar > 0 ? fmtPct(q.h / totPar, 1) : '—'}<div style="height:5px;background:#e2e8f0;border-radius:3px;margin-top:2px;"><div style="height:5px;width:${totPar > 0 ? (q.h / totPar * 100).toFixed(1) : 0}%;background:#b45309;border-radius:3px;"></div></div></td>
-      <td style="font-size:11px;" class="cp-muted">${[...q.obs].slice(0, 6).map(esc).join(' · ')}${q.obs.size > 6 ? ` · e mais ${q.obs.size - 6}` : ''}</td></tr>`).join('')}
-    <tr style="font-weight:800;background:#f8fafc;"><td>Total apontado nas paradas</td><td></td><td class="cp-num">${_fmtH(totPar)}</td><td></td><td class="cp-muted" style="font-weight:500;">H.P das OPs: ${_fmtH(T.hp)}${Math.abs(totPar - T.hp) > 0.05 ? ' — a diferença são paradas sem motivo detalhado ou contadas como trabalhadas' : ''}</td></tr></tbody>
-  </table></div>` : '<p class="cp-ajuda">Nenhuma parada com motivo apontada nas OPs deste recorte.</p>';
-
   const cads = [...new Set(grupos.map((x) => x.turnoCad).filter(Boolean))];
   const comoCalc = `<div class="cp-modal-formula" style="font-size:12px;line-height:1.6;">
     ${cads.map((t) => {
       const ex = Object.entries(t.calendario || {}).find(([k, v]) => !k.startsWith('_') && v && v.ativo !== false && v.inicio && v.fim);
-      return ex ? `<div><strong>${esc(t.nome)}</strong>: ${esc(String(ex[1].inicio).slice(0, 5))}–${esc(String(ex[1].fim).slice(0, 5))} (${esc(ex[0])}) − ${Number(t.refeicao_min) || 0} min de refeição = <strong>${_fmtH(_jornadaDiaH(t, (Object.keys(grupos[0].dias)[0] || '2026-01-05')) || 0)}</strong> por dia de expediente</div>` : '';
+      if (!ex) return '';
+      const jor = Math.max(0, calcMinutos(String(ex[1].inicio).slice(0, 5), String(ex[1].fim).slice(0, 5)) - (Number(t.refeicao_min) || 0)) / 60;
+      return `<div><strong>${esc(t.nome)}</strong>: ${esc(String(ex[1].inicio).slice(0, 5))}–${esc(String(ex[1].fim).slice(0, 5))} − ${Number(t.refeicao_min) || 0} min de refeição = <strong>${_fmtH(jor)}</strong> por dia de expediente</div>`;
     }).join('')}
-    <div><strong>Apontado</strong> = H.T + H.P de todas as OPs do dia no turno (producao.html). <strong>Hora extra</strong> = apontado − jornada, quando passa. <strong>Ociosa</strong> = jornada − apontado, quando falta.</div>
-    <div><strong>Parado</strong> = dia de trabalho no calendário do plano (aba Capacidade) sem nenhuma OP no turno, até o último dia já apontado neste turno.</div>
-    <div><strong>Efic. real</strong> = H.T ÷ apontado (a mesma ideia do ⚡ Eficiência do plano). <strong>Hora extra programada</strong> = ⏰ H.Extra/dia do plano × dias com OP.</div>
+    <div><strong>Apontado</strong> = H.T + H.P das OPs do dia no turno. <strong>Hora extra</strong> = apontado − jornada, quando passa. <strong>Ociosa</strong> = jornada − apontado, quando falta.</div>
+    <div><strong>Parado</strong> = dia de trabalho no calendário do plano sem nenhuma OP no turno, até o último dia já apontado naquele turno.</div>
+    <div><strong>Efic. real</strong> = H.T ÷ apontado. <strong>Hora extra programada</strong> = ⏰ H.Extra/dia do plano × dias com OP. <strong>t por hora trab.</strong> = toneladas ÷ H.T.</div>
   </div>`;
+  return kp
+    + _capH4('📊 Horas por dia', '') + _capGraficoDias(dias, nav.chave)
+    + _capH4('📅 Dia a dia', 'clique num dia para ver a linha do tempo, as OPs e as paradas') + tabDias
+    + _capH4('⏸ Paradas por motivo', 'clique num motivo para ver todas as ocorrências') + _capTabelaParadas(ops, nav.chave)
+    + _capH4('📦 Produção', '') + _capTabelaProducao(ops)
+    + _capH4('👷 Encarregados', 'clique para ver as OPs de cada um') + _capTabelaEncarregados(ops, nav.chave)
+    + _capH4('🧾 Insumos baixados pelas OPs', 'quanto saiu × o que a ficha técnica pedia') + _capTabelaInsumos(ops)
+    + _capH4('📋 OPs do período', 'clique numa OP para abrir tudo dela') + _capListaOps(ops)
+    + _capH4('🧮 Como foi calculado', '') + comoCalc;
+}
+function _capTelaDia(nav) {
+  const chave = nav.a, data = nav.b;
+  const ops = _capOps(chave).filter((o) => o.data === data);
+  const cap = _realCapacidade() || {};
+  const [linha, turno] = chave.split('|');
+  const grupos = Object.values(cap).filter((x) => (linha === '*' || x.linha === linha) && (turno === '*' || x.turno === turno) && x.dias[data]);
+  let jor = 0, temJ = false, he = 0, oc = 0;
+  grupos.forEach((x) => { const d = x.dias[data]; if (d.jornada != null) { jor += d.jornada; temJ = true; } he += d.he; oc += d.ociosa || 0; });
+  const ht = ops.reduce((a, o) => a + (Number(o.ht) || 0), 0), hp = ops.reduce((a, o) => a + (Number(o.hp) || 0), 0), ton = ops.reduce((a, o) => a + _capTon(o), 0);
+  const parados = grupos.filter((x) => x.dias[data].semOP).map((x) => `${x.linha} · ${x.turno}`);
+  // uma linha do tempo por (linha × turno)
+  const porLT = {};
+  ops.forEach((o) => { (porLT[o.linha + ' · ' + o.turno] = porLT[o.linha + ' · ' + o.turno] || []).push(o); });
+  return _capKpis([
+      _capKpi('Jornada', temJ ? _fmtH(jor) : '—', `${_capDiaSem(data)}`),
+      _capKpi('H.T', _fmtH(ht), ''), _capKpi('H.P', _fmtH(hp), ''),
+      _capKpi('Efic. real', ht + hp > 0 ? fmtPct(ht / (ht + hp), 1) : '—', ''),
+      _capKpi('H. extra', he > 0.009 ? '+' + _fmtH(he) : '—', '', he > 0.009 ? 'var(--danger)' : null),
+      _capKpi('Ociosa', oc > 0.009 ? _fmtH(oc) : '—', '', oc > 0.009 ? '#b45309' : null),
+      _capKpi('Produção', fmtNum(ton, 2) + ' t', ht > 0 ? fmtNum(ton / ht, 2) + ' t por hora trab.' : ''),
+      _capKpi('OPs', ops.length, ''),
+    ])
+    + (parados.length ? alertBox('critico', `<strong>Parado neste dia (sem OP):</strong> ${parados.map(esc).join(', ')}. Dia de trabalho no calendário do plano em que o turno não apontou nada.`) : '')
+    + Object.entries(porLT).map(([lt, arr]) => _capH4('🕒 Linha do tempo — ' + esc(lt), '') + _capLinhaDoTempo(arr, data)).join('')
+    + _capH4('⏸ Paradas do dia', 'clique num motivo para ver as outras vezes no período') + _capTabelaParadas(ops, chave)
+    + _capH4('📦 Produção do dia', '') + _capTabelaProducao(ops)
+    + _capH4('🧾 Insumos baixados', '') + _capTabelaInsumos(ops)
+    + _capH4('📋 OPs do dia', 'clique para abrir') + (ops.length ? _capListaOps(ops) : '<p class="cp-ajuda">Nenhuma OP.</p>');
+}
+function _capTelaOp(nav) {
+  const o = _capOpPorNumero(nav.a);
+  if (!o) return '<p class="cp-ajuda">OP não encontrada no mês carregado.</p>';
+  const its = _capItens(o), ton = its.reduce((a, x) => a + x.ton, 0);
+  const ht = Number(o.ht) || 0, hp = Number(o.hp) || 0;
+  const jor = _jornadaDiaH((state.turnosReais || []).find((t) => t.nome === o.turno), o.data);
+  const reprov = Number(o.sacos_reprovados) || 0, analise = Number(o.sacos_analise) || 0;
+  const chaveLT = (o.linha || '') + '|' + (o.turno || '');
+  const tabItens = `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Produto</th><th>Lote</th><th>Validade</th><th class="cp-num">Quantidade</th><th class="cp-num">t</th><th>Pallets</th><th class="cp-num">Sobra</th><th class="cp-num">Perda emb.</th><th class="cp-num">Horímetro</th><th class="cp-num">H.T item</th></tr></thead>
+    <tbody>${its.map((x) => {
+      const it = x.it;
+      const pal = (it.pallets || []).map((pp) => `${fmtNum(Number(pp.qtd) || 0, 0)} × ${fmtNum(Number(pp.cap) || 0, 0)}`).join(' + ');
+      return `<tr><td><strong>${esc(it.produto || it.linha_produto || '?')}</strong><div class="cp-muted" style="font-size:10.5px;">${esc(it.linha_produto || '')}${x.bk ? ' → ' + esc(DESTINOS[x.bk]) : ' · <span style="color:var(--danger);">sem linha de custo</span>'}</div></td>
+        <td style="font-family:monospace;font-size:11px;">${esc(it.lote || '—')}</td><td>${it.validade ? _fmtDataCurta(it.validade) + '/' + String(it.validade).slice(0, 4) : '—'}</td>
+        <td class="cp-num">${fmtNum(x.qtd, x.un === 'tonelada' ? 2 : 0)} <span class="cp-muted">${esc(x.un)}</span></td><td class="cp-num">${fmtNum(x.ton, 2)}</td>
+        <td style="font-size:11px;">${pal || '—'}</td><td class="cp-num">${Number(it.sobra_sacos) ? fmtNum(Number(it.sobra_sacos), 0) : '—'}</td><td class="cp-num">${Number(it.perda_embalagem) ? fmtNum(Number(it.perda_embalagem), 0) : '—'}</td>
+        <td class="cp-num" style="font-size:11px;">${it.hi != null && it.hf != null ? `${fmtNum(Number(it.hi), 2)} → ${fmtNum(Number(it.hf), 2)}` : '—'}</td><td class="cp-num">${it.ht != null ? _fmtH(Number(it.ht)) : '—'}</td></tr>`;
+    }).join('')}</tbody></table></div>`;
+  const pars = _capParadas(o);
+  const tabPar = pars.length ? `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Início</th><th>Fim</th><th class="cp-num">Duração</th><th class="cp-num">% do turno</th><th>Motivo <span class="cp-muted" style="font-weight:500;">(clique)</span></th><th>Anotação</th><th>Conta como</th></tr></thead>
+    <tbody>${pars.map((pp) => `<tr style="cursor:pointer;" onclick="capIr('motivo','${_capEsc(chaveLT)}','${_capEsc(String(pp.motivo || 'SEM MOTIVO').trim().toUpperCase())}')"><td>${esc(pp.h_ini || '—')}</td><td>${esc(pp.h_fim || '—')}</td><td class="cp-num">${_fmtH(_capDurPar(pp))}</td><td class="cp-num">${pp.pct_turno != null ? fmtNum(Number(pp.pct_turno), 1) + '%' : '—'}</td>
+      <td><strong class="cp-cap-lnk">${esc(pp.motivo || 'sem motivo')}</strong></td><td class="cp-muted">${esc(pp.obs_parada_item || '')}</td><td>${pp.conta_trabalhada ? 'trabalhada' : 'parada'}</td></tr>`).join('')}</tbody></table></div>` : '<p class="cp-ajuda">Nenhuma parada apontada nesta OP.</p>';
+  return _capKpis([
+      _capKpi('Dia', _fmtDataCurta(o.data), _capDiaSem(o.data)),
+      _capKpi('Linha · Turno', esc(o.linha || '—'), esc(o.turno || '')),
+      _capKpi('Encarregado', `<span style="font-size:13px;">${esc(o.encarregado || '—')}</span>`, o.encarregado ? 'ver as OPs dele →' : '', null, o.encarregado ? `capIr('encarregado','${_capEsc(chaveLT)}','${_capEsc(o.encarregado)}')` : null),
+      _capKpi('H.T', _fmtH(ht), ''), _capKpi('H.P', _fmtH(hp), ''),
+      _capKpi('Apontado', _fmtH(ht + hp), jor != null ? 'jornada ' + _fmtH(jor) : 'turno sem cadastro', jor != null && ht + hp - jor > 0.009 ? 'var(--danger)' : null),
+      _capKpi('Efic. real', ht + hp > 0 ? fmtPct(ht / (ht + hp), 1) : '—', ''),
+      _capKpi('Produção', fmtNum(ton, 2) + ' t', ht > 0 ? fmtNum(ton / ht, 2) + ' t por hora trab.' : ''),
+    ])
+    + `<div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:#334155;margin:-4px 0 6px;">
+        <span>🧪 Laudo: <strong>${esc(o.laudo_numero || '—')}</strong></span><span>⛏️ Lote MP: <strong>${esc(o.lote_mp || '—')}</strong></span>
+        ${analise ? `<span style="color:#b45309;">🔬 Em análise: <strong>${fmtNum(analise, 0)}</strong></span>` : ''}
+        ${reprov ? `<span style="color:var(--danger);">⛔ Reprovados: <strong>${fmtNum(reprov, 0)}</strong>${o.motivo_reprovacao ? ' — ' + esc(o.motivo_reprovacao) : ''}</span>` : ''}
+        <span>${_capLink('📅 ver o dia inteiro', 'dia', chaveLT, o.data)}</span></div>`
+    + (o.obs ? `<div class="cp-modal-formula" style="font-size:12px;">📝 ${esc(o.obs)}</div>` : '')
+    + _capH4('🕒 Linha do tempo', '') + (_capLinhaDoTempo([o], o.data) || '<p class="cp-ajuda">Sem horário de turno nem de paradas para desenhar.</p>')
+    + _capH4('📦 Produção da OP', '') + tabItens
+    + _capH4('⏸ Paradas da OP', 'clique num motivo para ver as outras vezes') + tabPar
+    + _capH4('🧾 Insumos baixados por esta OP', 'baixado × ficha técnica × custo') + _capTabelaInsumos([o]);
+}
+function _capTelaMotivo(nav) {
+  const chave = nav.a, motivo = nav.b;
+  const occ = [];
+  _capOps(chave).forEach((o) => _capParadas(o).forEach((pp) => {
+    if (String(pp.motivo || 'SEM MOTIVO').trim().toUpperCase() === motivo) occ.push({ o, pp });
+  }));
+  occ.sort((a, b) => (a.o.data || '').localeCompare(b.o.data || '') || String(a.pp.h_ini || '').localeCompare(String(b.pp.h_ini || '')));
+  const tot = occ.reduce((a, x) => a + _capDurPar(x.pp), 0);
+  const porLT = {}; occ.forEach((x) => { const k = x.o.linha + ' · ' + x.o.turno; porLT[k] = (porLT[k] || 0) + _capDurPar(x.pp); });
+  const porDS = {}; occ.forEach((x) => { const k = _capDiaSem(x.o.data); porDS[k] = (porDS[k] || 0) + _capDurPar(x.pp); });
+  const mini = (obj) => Object.entries(obj).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<div style="display:flex;align-items:center;gap:8px;font-size:12px;margin:2px 0;"><span style="width:170px;">${esc(k)}</span><div style="flex:1;height:8px;background:#e2e8f0;border-radius:4px;"><div style="height:8px;width:${tot > 0 ? (v / tot * 100).toFixed(1) : 0}%;background:#b45309;border-radius:4px;"></div></div><strong style="width:60px;text-align:right;">${_fmtH(v)}</strong></div>`).join('');
+  return (chave !== '*|*' ? `<div style="margin:-4px 0 8px;font-size:12px;">${_capLink('🏭 ver este motivo em todas as linhas e turnos', 'motivo', '*|*', motivo)}</div>` : '')
+    + _capKpis([
+      _capKpi('Ocorrências', occ.length, ''), _capKpi('Horas paradas', _fmtH(tot), ''),
+      _capKpi('Média por vez', occ.length ? _fmtH(tot / occ.length) : '—', ''),
+      _capKpi('Dias afetados', new Set(occ.map((x) => x.o.data)).size, ''),
+    ])
+    + `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;">
+        <div>${_capH4('Por linha e turno', '')}${mini(porLT)}</div><div>${_capH4('Por dia da semana', '')}${mini(porDS)}</div></div>`
+    + _capH4('Todas as ocorrências', 'clique na OP para abrir')
+    + `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Dia</th><th>Linha · Turno</th><th>OP</th><th>Início</th><th>Fim</th><th class="cp-num">Duração</th><th>Anotação</th><th>Encarregado</th></tr></thead>
+      <tbody>${occ.map(({ o, pp }) => `<tr style="cursor:pointer;" onclick="capIr('op','${_capEsc(o.op_numero || '')}')"><td style="white-space:nowrap;">${_fmtDataCurta(o.data)} <span class="cp-muted">${_capDiaSem(o.data).slice(0, 3)}</span></td><td style="white-space:nowrap;">${esc(o.linha)} · ${esc(o.turno)}</td>
+        <td><span class="cp-cap-lnk" style="font-family:monospace;font-size:11px;">${esc(o.op_numero || '')}</span></td><td>${esc(pp.h_ini || '—')}</td><td>${esc(pp.h_fim || '—')}</td><td class="cp-num">${_fmtH(_capDurPar(pp))}</td>
+        <td class="cp-muted">${esc(pp.obs_parada_item || '')}</td><td>${esc(o.encarregado || '—')}</td></tr>`).join('')}</tbody></table></div>`;
+}
+function _capTelaEncarregado(nav) {
+  const chave = nav.a, nome = nav.b;
+  const ops = _capOps(chave).filter((o) => (o.encarregado || '(sem encarregado)') === nome);
+  const ht = ops.reduce((a, o) => a + (Number(o.ht) || 0), 0), hp = ops.reduce((a, o) => a + (Number(o.hp) || 0), 0), ton = ops.reduce((a, o) => a + _capTon(o), 0);
+  // comparação com o recorte inteiro
+  const todos = _capOps(chave);
+  const htT = todos.reduce((a, o) => a + (Number(o.ht) || 0), 0), hpT = todos.reduce((a, o) => a + (Number(o.hp) || 0), 0), tonT = todos.reduce((a, o) => a + _capTon(o), 0);
+  const ef = ht + hp > 0 ? ht / (ht + hp) : null, efT = htT + hpT > 0 ? htT / (htT + hpT) : null;
+  return (chave !== '*|*' ? `<div style="margin:-4px 0 8px;font-size:12px;">${_capLink('🏭 ver as OPs dele em todas as linhas e turnos', 'encarregado', '*|*', nome)}</div>` : '')
+    + _capKpis([
+      _capKpi('OPs', ops.length, `${new Set(ops.map((o) => o.data)).size} dia(s)`),
+      _capKpi('H.T', _fmtH(ht), ''), _capKpi('H.P', _fmtH(hp), ''),
+      _capKpi('Efic. real', ef == null ? '—' : fmtPct(ef, 1), efT == null ? '' : 'recorte ' + fmtPct(efT, 1), ef != null && efT != null ? (ef + 1e-9 >= efT ? 'var(--success)' : 'var(--danger)') : null),
+      _capKpi('Produção', fmtNum(ton, 2) + ' t', ''),
+      _capKpi('t por hora trab.', ht > 0 ? fmtNum(ton / ht, 2) : '—', htT > 0 ? 'recorte ' + fmtNum(tonT / htT, 2) : '', ht > 0 && htT > 0 ? (ton / ht + 1e-9 >= tonT / htT ? 'var(--success)' : 'var(--danger)') : null),
+    ])
+    + _capH4('⏸ Paradas nos turnos dele', '') + _capTabelaParadas(ops, chave)
+    + _capH4('📦 Produção', '') + _capTabelaProducao(ops)
+    + _capH4('📋 OPs', 'clique para abrir') + _capListaOps(ops);
+}
 
-  return `<div class="cp-modal-overlay" onclick="if(event.target===this) fecharModalCapacidade();">
-    <div class="cp-modal-box cp-modal-box-largo" style="max-width:1180px;">
-      <div class="cp-modal-header">
-        <strong>⏱️ ${esc(titulo)} <span class="cp-muted" style="font-weight:500;">— ${String(state.mes).padStart(2, '0')}/${state.ano}</span></strong>
+function renderModalCapacidade() {
+  const st = state._capNav;
+  if (!st || !st.length || state.tab !== 'real' || !state._real) return '';
+  const nav = st[st.length - 1];
+  const nomeRecorte = (chave) => { const [l, t] = String(chave).split('|'); return l === '*' ? 'Fábrica' : (t === '*' ? `${l} — todos os turnos` : `${l} · ${t}`); };
+  const rotulo = (n) => n.tipo === 'recorte' ? '⏱️ ' + nomeRecorte(n.chave)
+    : n.tipo === 'dia' ? `📅 ${_fmtDataCurta(n.b)} ${_capDiaSem(n.b).slice(0, 3)}`
+    : n.tipo === 'op' ? '📋 ' + n.a
+    : n.tipo === 'motivo' ? '⏸ ' + n.b
+    : n.tipo === 'encarregado' ? '👷 ' + n.b : '';
+  const trilha = st.map((n, i) => i === st.length - 1 ? `<strong>${esc(rotulo(n))}</strong>` : `<a href="javascript:void 0" class="cp-cap-lnk" onclick="capVoltar(${i})">${esc(rotulo(n))}</a>`).join(' <span class="cp-muted">›</span> ');
+  let corpo = '';
+  try {
+    corpo = nav.tipo === 'recorte' ? _capTelaRecorte(nav) : nav.tipo === 'dia' ? _capTelaDia(nav) : nav.tipo === 'op' ? _capTelaOp(nav)
+      : nav.tipo === 'motivo' ? _capTelaMotivo(nav) : nav.tipo === 'encarregado' ? _capTelaEncarregado(nav) : '';
+  } catch (e) { console.error('[modal capacidade]', e); corpo = alertBox('critico', 'Erro ao montar esta tela: ' + esc(e.message)); }
+  return `<div class="cp-modal-overlay cp-cap-modal" onclick="if(event.target===this) fecharModalCapacidade();">
+    <div class="cp-modal-box cp-modal-box-largo" style="max-width:1200px;">
+      <div class="cp-modal-header" style="position:sticky;top:0;background:#fff;z-index:2;gap:10px;">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;">
+          ${st.length > 1 ? `<button class="btn btn-secondary btn-sm" onclick="capVoltar()">← Voltar</button>` : ''}
+          <span style="font-size:13px;">${trilha} <span class="cp-muted">— ${String(state.mes).padStart(2, '0')}/${state.ano}</span></span>
+        </div>
         <button class="cp-fechar-btn" onclick="fecharModalCapacidade()">✕</button>
       </div>
-      <div class="cp-modal-body">
-        ${kpis}
-        <h4 class="cp-h4" style="margin:6px 0;">📅 Dia a dia</h4>${tabDias}
-        <h4 class="cp-h4" style="margin:14px 0 6px;">⏸ Paradas por motivo</h4>${tabPar}
-        <h4 class="cp-h4" style="margin:14px 0 6px;">🧮 Como foi calculado</h4>${comoCalc}
-      </div>
+      <div class="cp-modal-body">${corpo}</div>
     </div>
   </div>`;
 }
