@@ -4289,19 +4289,39 @@ function _realCapacidade() {
     const d = x.dias[o.data] = x.dias[o.data] || { ht: 0, hp: 0, ops: 0 };
     d.ht += Number(o.ht) || 0; d.hp += Number(o.hp) || 0; d.ops += 1;
   });
+  /* Programado: todo dia de trabalho do calendário do plano, até o último dia com OP
+     no mês, para cada turno do plano. Dia útil em que o turno não apontou nada entra
+     com jornada cheia e zero apontado — a linha parada o dia todo é ociosidade, e sem
+     isso ela simplesmente sumia da conta. */
+  const datasOP = (real.ops || []).map((o) => o.data).filter(Boolean).sort();
+  const corte = datasOP.length ? datasOP[datasOP.length - 1] : null;
+  if (corte) {
+    (state.blocos || []).forEach((b) => (b.secoes || []).forEach((sc) => {
+      if (!sc.turnoNome || sc.simuladoDesligado) return;
+      const k = (b.linhaNome || '(sem nome)') + '|' + sc.turnoNome;
+      const x = g[k] = g[k] || { linha: b.linhaNome || '(sem nome)', turno: sc.turnoNome, dias: {} };
+      Object.entries(state.calendario || {}).forEach(([data, est]) => {
+        if (data > corte || (est !== 'trabalha' && est !== 'domingo-especial')) return;
+        if (!x.dias[data]) x.dias[data] = { ht: 0, hp: 0, ops: 0, semOP: true };
+      });
+    }));
+  }
   Object.values(g).forEach((x) => {
     const turno = (state.turnosReais || []).find((t) => t.nome === x.turno) || null;
     x.semCadastro = !turno;
-    x.ht = 0; x.hp = 0; x.jornada = 0; x.apontJ = 0; x.he = 0; x.ociosa = 0; x.diasHE = []; x.nDias = 0; x.ops = 0;
+    x.ht = 0; x.hp = 0; x.jornada = 0; x.apontJ = 0; x.he = 0; x.ociosa = 0; x.diasHE = []; x.diasParados = []; x.nDias = 0; x.ops = 0;
     Object.keys(x.dias).sort().forEach((data) => {
       const d = x.dias[data];
       const apont = d.ht + d.hp;
       const jor = _jornadaDiaH(turno, data);
       d.jornada = jor; d.apont = apont;
-      d.he = jor == null ? 0 : Math.max(0, apont - jor);
-      x.ht += d.ht; x.hp += d.hp; x.ops += d.ops; x.nDias += 1;
+      // apontamento vem com 2 casas (7,33 para 7h20): diferença menor que 0,01 h é arredondamento
+      d.he = jor == null ? 0 : Math.max(0, apont - jor); if (d.he < 0.01) d.he = 0;
+      const oc = jor == null ? 0 : Math.max(0, jor - apont);
+      x.ht += d.ht; x.hp += d.hp; x.ops += d.ops; if (!d.semOP) x.nDias += 1;
+      if (d.semOP && jor > 0) x.diasParados.push(data);
       x.jornada += jor || 0; x.he += d.he;
-      if (jor != null) x.ociosa += Math.max(0, jor - apont);
+      if (oc >= 0.01) x.ociosa += oc;
       if (jor > 0) x.apontJ += apont;   // ocupação só onde havia jornada (domingo/sem cadastro já é hora extra)
       if (d.he > 0.009) x.diasHE.push({ data, apont, jornada: jor, he: d.he, ht: d.ht, hp: d.hp });
     });
@@ -4344,7 +4364,7 @@ function renderCapacidadeRealizada(escopo) {
     const corE = x.efic == null || ep == null ? 'inherit' : (x.efic + 1e-9 >= ep ? 'var(--success)' : 'var(--danger)');
     return `<tr${total ? ' style="font-weight:800;background:#f8fafc;"' : ''}>
       <td>${total ? 'Total ' + esc(x.linha) : esc(x.turno)}${x.semCadastro && !total ? ' <span class="badge badge-warning" style="font-size:9px;" title="Turno da OP não existe no cadastro de turnos: sem jornada para comparar">sem cadastro</span>' : ''}${!total && !x.semCadastro && !x.noPlano ? ' <span class="badge badge-warning" style="font-size:9px;" title="Este turno rodou nesta linha mas não está no planejamento">fora do plano</span>' : ''}</td>
-      <td class="cp-num">${x.nDias}</td><td class="cp-num">${_fmtH(x.jornada)}</td>
+      <td class="cp-num">${x.nDias}${x.diasParados && x.diasParados.length ? `<div style="font-size:10px;color:var(--danger);" title="Dia de trabalho do calendário do plano sem nenhuma OP neste turno: ${x.diasParados.map(_fmtDataCurta).join(', ')}">+${x.diasParados.length} parado(s)</div>` : ''}</td><td class="cp-num">${_fmtH(x.jornada)}</td>
       <td class="cp-num">${_fmtH(x.ht)}</td><td class="cp-num">${_fmtH(x.hp)}</td><td class="cp-num">${_fmtH(x.apont)}</td>
       <td class="cp-num" style="color:${corE};">${x.efic == null ? '—' : fmtPct(x.efic, 1)}${ep != null && !total ? `<div class="cp-muted" style="font-size:10px;">plano ${fmtPct(ep, 0)}</div>` : ''}</td>
       <td class="cp-num">${x.ocup == null ? '—' : fmtPct(x.ocup, 1)}</td>
@@ -4356,7 +4376,7 @@ function renderCapacidadeRealizada(escopo) {
   const porLinha = {};
   lista.forEach((x) => { (porLinha[x.linha] = porLinha[x.linha] || []).push(x); });
   const soma = (arr, nome) => {
-    const t = { linha: nome, turno: '', nDias: 0, jornada: 0, ht: 0, hp: 0, apont: 0, he: 0, hePlan: 0, ociosa: 0, diasHE: [] };
+    const t = { linha: nome, turno: '', nDias: 0, jornada: 0, ht: 0, hp: 0, apont: 0, he: 0, hePlan: 0, ociosa: 0, diasHE: [], diasParados: [] };
     t.apontJ = 0;
     arr.forEach((x) => { ['nDias', 'jornada', 'ht', 'hp', 'apont', 'apontJ', 'he', 'hePlan', 'ociosa'].forEach((c) => { t[c] += x[c]; }); });
     t.efic = t.apont > 0 ? t.ht / t.apont : null; t.ocup = t.jornada > 0 ? t.apontJ / t.jornada : null;
@@ -4367,7 +4387,7 @@ function renderCapacidadeRealizada(escopo) {
   const tot = soma(lista, 'da fábrica');
   return `<div class="card" style="margin-top:14px;">
     <h3 class="cp-h3">⏱️ Capacidade — programado × realizado <span class="cp-muted">— horas por linha e turno, das OPs apontadas</span></h3>
-    <p class="cp-ajuda"><strong>Jornada</strong> = horário do turno no cadastro (menos refeição) × dias com produção. <strong>Apontado</strong> = H.T + H.P das OPs.
+    <p class="cp-ajuda"><strong>Jornada</strong> = horário do turno no cadastro (menos refeição) × dias de trabalho do calendário do plano até o último dia com OP — dia sem OP no turno entra como <strong>parado</strong> (jornada inteira ociosa). <strong>Apontado</strong> = H.T + H.P das OPs.
       <strong>Hora extra</strong> = o que passou da jornada no dia (dia sem expediente no cadastro conta inteiro). <strong>Ociosa</strong> = jornada que ficou sem apontamento.
       <strong>Efic. real</strong> = H.T ÷ Apontado, comparada com o ⚡ Eficiência do plano. <strong>H. extra prog.</strong> = ⏰ H.Extra/dia do plano × dias com produção.</p>
     <div class="table-wrap"><table>
