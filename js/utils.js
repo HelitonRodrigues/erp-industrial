@@ -206,7 +206,7 @@ const MODULO_FUNCIONALIDADES = {
     { id:'config', label:'📅 Capacidade' },
     { id:'metas', label:'🎯 Metas & Produção' },
     { id:'linha', label:'⚙️ Configuração da Linha' },
-    { id:'custos', label:'🧾 Custos & Resultado' },
+    { id:'custos', label:'🧾 Custo Programado' },
     { id:'impacto', label:'🧪 Impacto' },
     { id:'geral', label:'📋 Geral' },
     { id:'real', label:'⚖️ Planejado x Realizado' },
