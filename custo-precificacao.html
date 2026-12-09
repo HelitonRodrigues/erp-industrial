@@ -3213,8 +3213,17 @@ async function carregarRealizado(forcar) {
       const nfs = await selectTodos(_supabase.from('vw_custo_nf')
         .select('id,nf_id,nf_numero,fornecedor_nome,data,item_id,nome,unidade,qtd,valor_unit,valor,natureza_nome,centro_custo_nome,linha,custo_item,pedidos')
         .gte('data', per.ini).lte('data', per.fim));
-      r.custoNF = nfs && !nfs.error ? (nfs.data || []) : [];
+      r.custoNF = nfs && !nfs.error ? (nfs.data || []).map((x) => ({ ...x, origem: 'nf' })) : [];
     } catch (e) { r.custoNF = []; }
+    /* (09/12) Saídas do almoxarifado (material que foi para o estoque): o custo entra na
+       saída, pela natureza e pelo centro de custo dela (migration 210). Mesmo formato das
+       notas aplicadas — entram juntas no item do plano. */
+    try {
+      const sai = await selectTodos(_supabase.from('vw_custo_almox_saida')
+        .select('id,nf_numero,fornecedor_nome,data,item_id,nome,unidade,qtd,valor_unit,valor,natureza_nome,centro_custo_nome,linha,custo_item,origem,natureza_sugerida')
+        .gte('data', per.ini).lte('data', per.fim));
+      if (sai && !sai.error) r.custoNF = r.custoNF.concat(sai.data || []);
+    } catch (e) {}
     /* (09/12) Entradas do mês: TODA nota lançada (estoque e aplicado), com os arquivos
        — coluna "Entradas" ao lado do consumo no modal do insumo. Mais os fechamentos de
        lenha do período (preço combinado e a NF do fechamento). */
@@ -3503,11 +3512,11 @@ function _realCompartDoItem(item, real, rPlan, prodReal) {
     if (semLinha && tonTotalReal > 0) Object.entries(tonPorLinhaReal).forEach(([ln, t]) => {
       porLinha[ln] = porLinha[ln] || { qtd: 0, valor: 0 }; porLinha[ln].valor += semLinha * (t / tonTotalReal);
     });
-    const nNotas = new Set(doNF.map((c) => c.nf_id)).size;
+    const nNotas = new Set(doNF.filter((c) => c.origem !== 'saida').map((c) => c.nf_id)).size, nSai = new Set(doNF.filter((c) => c.origem === 'saida').map((c) => c.nf_numero)).size;
     const obsPorLinha = {};
     Object.entries(porLinha).forEach(([ln, o]) => { obsPorLinha[ln] = `notas fiscais aplicadas direto · ${fmtBRL(o.valor)} nesta linha${semLinha ? ' (inclui a parte rateada por tonelagem)' : ''}`; });
     return { porLinha, total: { qtd: null, valor: v }, origem: REAL_ORIGEM.AUTO, unidade: 'R$', tipoLanc: 'nf', lancs: doNF, rateio: tonPorLinhaReal, tonTotal: tonTotalReal,
-             obs: `${nNotas} nota(s) fiscal(is), ${doNF.length} item(ns) aplicados direto = ${fmtBRL(v)}${semLinha ? ` · ${fmtBRL(semLinha)} sem linha (oficina/geral) rateado pela tonelagem` : ''}`, obsPorLinha };
+             obs: `${nNotas ? nNotas + ' nota(s) aplicada(s) direto' : ''}${nNotas && nSai ? ' + ' : ''}${nSai ? nSai + ' saída(s) do almoxarifado' : ''} = ${fmtBRL(v)}${semLinha ? ` · ${fmtBRL(semLinha)} sem linha (oficina/geral) rateado pela tonelagem` : ''}`, obsPorLinha };
   }
 
   if (cfg.fonte === 'consumo') {                         // lenha, stretch
@@ -4306,7 +4315,7 @@ function renderPlanRealizado(r) {
         if (!sem.length) return '';
         const g = {};
         sem.forEach((c) => { const k = c.natureza_nome || '(sem natureza)'; const q = g[k] = g[k] || { valor: 0, notas: new Set() }; q.valor += Number(c.valor) || 0; q.notas.add(c.nf_numero); });
-        return `<div class="card" style="margin-top:14px;"><h3 class="cp-h3">🧾 Notas aplicadas sem item no plano</h3>
+        return `<div class="card" style="margin-top:14px;"><h3 class="cp-h3">🧾 Notas aplicadas e saídas do almoxarifado sem item no plano</h3>
           <p class="cp-ajuda">Notas lançadas como <strong>aplicado direto</strong> cuja natureza não alimenta nenhum item deste planejamento. <strong>Não entram no custo realizado acima</strong> — abra um item (ou crie um em Configuração da Linha → "+ Adicionar item de custo") e ligue a natureza em "🔗 Naturezas que alimentam este item".</p>
           <div class="table-wrap cp-tabela-estreita"><table><thead><tr><th>Natureza</th><th>NFs</th><th class="cp-num">Valor</th></tr></thead>
           <tbody>${Object.entries(g).sort((a, b) => b[1].valor - a[1].valor).map(([k, x]) => `<tr><td>${esc(k)}</td><td>${[...x.notas].map(esc).join(', ')}</td><td class="cp-num">${fmtBRL(x.valor)}</td></tr>`).join('')}</tbody></table></div></div>`;
@@ -5008,12 +5017,12 @@ function _capTelaInsumo(nav) {
     const fr = (ln) => escopo === '__TOTAL__' ? 1 : (ln ? (ln === escopo ? 1 : 0) : (reg.tonTotal > 0 ? (reg.rateio[escopo] || 0) / reg.tonTotal : 0));
     const ls = (reg.lancs || []).filter((c) => fr(c.linha) > 0).slice().sort((a, b) => String(a.data).localeCompare(String(b.data)));
     ls.forEach((c) => { porDia[c.data] = (porDia[c.data] || 0) + (Number(c.valor) || 0) * fr(c.linha); });
-    lancHtml += `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Dia</th><th>NF</th><th>Fornecedor</th><th>Item</th><th>Natureza</th><th>Centro de custo</th><th>Linha</th><th class="cp-num">Qtd</th><th class="cp-num">Valor${escopo !== '__TOTAL__' ? ' (desta linha)' : ''}</th></tr></thead>
-      <tbody>${ls.map((c) => `<tr><td>${_fmtDataCurta(c.data)}</td><td><strong>${esc(c.nf_numero || '')}</strong> ${_capArqLinks((((state._real || {}).entradasNF || []).find((e) => e.id === c.id) || {}).arquivos)}${c.pedidos ? `<div class="cp-muted" style="font-size:10px;">pedido ${esc(c.pedidos)}</div>` : ''}</td><td>${esc(c.fornecedor_nome || '')}</td><td>${esc(c.nome || '')}</td>
+    lancHtml += `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Dia</th><th>Documento</th><th>Fornecedor / quem retirou</th><th>Item</th><th>Natureza</th><th>Centro de custo</th><th>Linha</th><th class="cp-num">Qtd</th><th class="cp-num">Valor${escopo !== '__TOTAL__' ? ' (desta linha)' : ''}</th></tr></thead>
+      <tbody>${ls.map((c) => `<tr><td>${_fmtDataCurta(c.data)}</td><td>${c.origem === 'saida' ? '<span class="badge badge-gray" style="font-size:9px;">saída do estoque</span><br>' : ''}<strong>${esc(c.nf_numero || '')}</strong> ${_capArqLinks((((state._real || {}).entradasNF || []).find((e) => e.id === c.id) || {}).arquivos)}${c.pedidos ? `<div class="cp-muted" style="font-size:10px;">pedido ${esc(c.pedidos)}</div>` : ''}</td><td>${esc(c.fornecedor_nome || '')}</td><td>${esc(c.nome || '')}</td>
         <td class="cp-muted" style="font-size:11px;">${esc(c.natureza_nome || '—')}</td><td class="cp-muted" style="font-size:11px;">${esc(c.centro_custo_nome || '—')}</td>
         <td>${c.linha ? esc(c.linha) : `<span class="cp-muted">rateado${escopo !== '__TOTAL__' ? ' ' + fmtPct(fr(null), 1) : ''}</span>`}</td>
         <td class="cp-num">${_fmtQ(c.qtd, c.unidade)} <span class="cp-muted">${esc(c.unidade || '')}</span></td><td class="cp-num"><strong>${fmtBRL((Number(c.valor) || 0) * fr(c.linha))}</strong></td></tr>`).join('')}</tbody></table></div>
-      <p class="cp-ajuda" style="margin-top:4px;">Itens lançados na <strong>Entrada por NF</strong> (Solicitações → Recebimentos) como <strong>aplicado direto</strong>, com a natureza deste item. O valor já tem o frete e o desconto da nota rateados. Nota sem linha no centro de custo é dividida pela tonelagem de cada linha.</p>`;
+      <p class="cp-ajuda" style="margin-top:4px;">Itens lançados na <strong>Entrada por NF</strong> (Solicitações → Recebimentos) como <strong>aplicado direto</strong> e <strong>saídas do almoxarifado</strong> (material que estava no estoque), com a natureza deste item. O valor já tem o frete e o desconto da nota rateados. Nota sem linha no centro de custo é dividida pela tonelagem de cada linha.</p>`;
   } else if (tl === 'tonelagem') {
     lancHtml += `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Linha</th><th class="cp-num">Toneladas produzidas</th><th class="cp-num">R$/tonelada do plano</th><th class="cp-num">Valor</th></tr></thead>
       <tbody>${Object.entries(reg.rateio || {}).filter(([ln]) => escopo === '__TOTAL__' || ln === escopo).map(([ln, t]) => `<tr><td>${esc(ln)}</td><td class="cp-num">${fmtNum(t, 2)}</td><td class="cp-num">${fmtBRL(reg.rsTon)}</td><td class="cp-num">${fmtBRL(t * reg.rsTon)}</td></tr>`).join('')}</tbody></table></div>`;

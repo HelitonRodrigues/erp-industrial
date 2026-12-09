@@ -476,8 +476,11 @@
     <div class="modal-header"><div class="modal-title">📤 Saída de Materiais</div><button class="modal-close" onclick="closeModal('m-saida')">✕</button></div>
     <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-bottom:14px;">
       <div class="form-group"><label class="form-label">Data *</label><input id="sai-data" type="date" class="form-input"></div>
-      <div class="form-group"><label class="form-label">Centro de Custo</label>
+      <div class="form-group"><label class="form-label">Centro de Custo * <span style="font-weight:500;color:#64748b;font-size:11px;">(onde foi usado)</span></label>
         <select id="sai-cc" class="form-input"><option value="">Sem centro de custo</option></select>
+      </div>
+      <div class="form-group"><label class="form-label">Natureza * <span style="font-weight:500;color:#64748b;font-size:11px;">(tipo de gasto)</span></label>
+        <select id="sai-nat" class="form-input"><option value="">Selecione...</option></select>
       </div>
       <div class="form-group"><label class="form-label">Referência (OS/Pedido)</label><input id="sai-ref" type="text" class="form-input" placeholder="Nº OS ou pedido"></div>
       <div class="form-group"><label class="form-label">Observações</label><input id="sai-obs" type="text" class="form-input" placeholder="Observações..."></div>
@@ -1001,7 +1004,7 @@ function popularSelects(){
   const ccOpts='<option value="">Sem centro de custo</option>'+_centrosCusto.map(c=>`<option value="${c.id}">${c.codigo?c.codigo+' - ':''}${c.nome}</option>`).join('');
   ['sai-cc'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML=ccOpts;});
   const natOpts='<option value="">Selecione...</option>'+_naturezas.map(n=>`<option value="${n.id}">${n.codigo?n.codigo+' - ':''}${n.nome}</option>`).join('');
-  ['ent-natureza'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML=natOpts;});
+  ['ent-natureza','sai-nat'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML=natOpts;});
   // Funcionarios: select com opção de digitar - todos os campos responsavel/solicitante
   const funcOpts='<option value="">Selecione ou digite...</option>'+_funcionarios.map(f=>`<option value="${f.nome}">${f.nome}${f.funcao?' - '+f.funcao:''}</option>`).join('');
   ['sai-solic','sai-resp','ent-resp'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML=funcOpts;});
@@ -2002,7 +2005,7 @@ async function toggleVincManut(on){
 function abrirSaida(itemId){
   document.getElementById('sai-data').value=new Date().toISOString().slice(0,10);
   ['sai-ref','sai-obs'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});
-  document.getElementById('sai-cc').value='';document.getElementById('sai-solic').value='';document.getElementById('sai-resp').value='';
+  document.getElementById('sai-cc').value='';{const n=document.getElementById('sai-nat');if(n)n.value='';}document.getElementById('sai-solic').value='';document.getElementById('sai-resp').value='';
   document.getElementById('sai-produtos-list').innerHTML='';document.getElementById('sai-error').classList.add('hidden');
   // Reset assinaturas opcionais (Solicitante / Responsável)
   limparAssinaturaCampo('sai-solic-assin','sai-solic-thumb');
@@ -2119,10 +2122,25 @@ async function salvarSaida(){
   const donoIns=produtos.map(p=>_itens.find(i=>i.id===p.itemId)).filter(bloqueadoPorInsumos);
   if(donoIns.length){errEl.textContent=avisoDonoInsumos(donoIns.map(i=>i.nome));errEl.classList.remove('hidden');return;}
   for(const p of produtos){const item=_itens.find(i=>i.id===p.itemId);if(item&&(item.estoque_atual||0)<p.qtd){errEl.textContent=`Estoque insuficiente para "${item.nome}": disponível ${(item.estoque_atual||0).toFixed(3)} ${item.unidade||''}`;errEl.classList.remove('hidden');return;}}
+  /* (09/12) custo do material de estoque entra na SAÍDA: precisa dizer onde foi usado
+     (centro de custo → linha) e o tipo de gasto (natureza → item do custo). Sem isso a
+     saída não chega no Planejado × Realizado. Vinculada à produção não precisa (ficha técnica). */
+  if(!vinculado){
+    if(!document.getElementById('sai-cc').value){errEl.textContent='Escolha o centro de custo (onde o material foi usado).';errEl.classList.remove('hidden');return;}
+    if(!(document.getElementById('sai-nat')||{}).value){
+      // sugere a natureza da última entrada do 1º item
+      const sug=(_movimentos||[]).filter(m=>m.tipo==='entrada'&&m.natureza_id&&produtos.some(p=>p.itemId===m.insumo_id)).sort((a,b)=>String(b.data).localeCompare(String(a.data)))[0];
+      if(sug){document.getElementById('sai-nat').value=sug.natureza_id;errEl.textContent='Natureza sugerida pela última entrada do item — confira e confirme de novo.';}
+      else errEl.textContent='Escolha a natureza (tipo de gasto).';
+      errEl.classList.remove('hidden');return;
+    }
+  }
   const btn=document.getElementById('btn-salvar-saida');
   btn.disabled=true;btn.textContent='⏳ Salvando...';errEl.classList.add('hidden');
   try{
     const cc=document.getElementById('sai-cc').value||null;
+    const natId=(document.getElementById('sai-nat')||{}).value||null;
+    const natObj=_naturezas.find(n=>n.id===natId);
     const solic=document.getElementById('sai-solic').value||null;
     const resp=document.getElementById('sai-resp').value||null;
     const ref=document.getElementById('sai-ref').value.trim()||null;
@@ -2137,7 +2155,7 @@ async function salvarSaida(){
     for(const p of produtos){
       const item=_itens.find(i=>i.id===p.itemId);
       let obsMov=obs;
-      const mov={insumo_id:p.itemId,tipo:'saida',quantidade:p.qtd,data,numero_doc:numDoc,fornecedor_destino:solic,nota_fiscal:ref,op_referencia:ref,centro_custo_id:cc,responsavel:resp,obs:obsMov,valor_unitario:item?.custo_unitario||null};
+      const mov={insumo_id:p.itemId,tipo:'saida',quantidade:p.qtd,data,numero_doc:numDoc,fornecedor_destino:solic,nota_fiscal:ref,op_referencia:ref,centro_custo_id:cc,natureza_id:natId,natureza_nome:natObj?natObj.nome:null,responsavel:resp,obs:obsMov,valor_unitario:item?.custo_unitario||null};
       if(vincManut){
         // Tentar colunas dedicadas; fallback: marcador estruturado no obs (lido pela manutenção)
         const{error:eM}=await _supabase.from('almoxarifado_movimentos').insert({...mov,manut_os_id:manutOSId||null,manut_os_numero:manutOSNum?parseInt(manutOSNum):null,manut_equipamento:manutEquip||null,manut_validado:false});
