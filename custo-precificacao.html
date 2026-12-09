@@ -197,6 +197,7 @@ tr.cp-linha-zerada td{color:#a8b3c2;}
 .cp-cap-lnk{color:var(--primary);text-decoration:underline;text-decoration-color:#94a3b8;text-underline-offset:2px;cursor:pointer;}
 .cp-cap-lnk:hover{color:#0369a1;text-decoration-color:#0369a1;}
 .cp-cap-modal tbody tr[onclick]:hover td{background:#eef6ff !important;}
+.cp-real-click:hover td{background:#eef6ff !important;}
 .cp-modal-body-colunas{display:flex;gap:0;overflow-x:auto;padding:0;}
 .cp-folha-coluna{flex:0 0 260px;padding:16px;border-right:1px solid var(--border);}
 .cp-folha-coluna:last-child{border-right:none;}
@@ -3068,12 +3069,12 @@ const REAL_FONTE_COMPART = {
   frete:       { fonte: 'tonelagem',  desc: 'toneladas produzidas × R$/tonelada do plano' },
   diesel:      { fonte: 'diesel',     desc: 'litros da frota × preço do litro',    tipoVeiculo: 'frota' },
   dieselterc:  { fonte: 'diesel',     desc: 'litros de terceiros × preço do litro', tipoVeiculo: 'terceiro' },
-  lenha:       { fonte: 'consumo',    desc: 'm³ baixados no estoque (OP + planilha diária)', insumo: /lenha/i },
+  lenha:       { fonte: 'consumo',    desc: 'm³ baixados no estoque (OP + lançamentos do dia)', insumo: /lenha/i },
   martelo:     { fonte: 'desgaste',   desc: 'kg gastos em desgaste.html',  peca: 'martelo' },
   gaveta:      { fonte: 'desgaste',   desc: 'kg gastos em desgaste.html',  peca: 'gaveta' },
   grelha:      { fonte: 'desgaste',   desc: 'kg gastos em desgaste.html',  peca: 'grelha' },
   eixos:       { fonte: 'desgaste',   desc: 'kg gastos em desgaste.html',  peca: 'eixo' },
-  stretch:     { fonte: 'consumo',    desc: 'baixas no estoque (OP + planilha diária)', insumo: /stretch/i },
+  stretch:     { fonte: 'consumo',    desc: 'baixas no estoque (OP + lançamentos do dia)', insumo: /stretch/i },
   filtromanga: { fonte: null,         desc: 'a manga não está cadastrada no almoxarifado' },
   matconsumo:  { fonte: null,         desc: 'sem lançamento por linha' },
   adm_geral:   { fonte: null,         desc: 'sem lançamento por linha' },
@@ -3210,6 +3211,19 @@ async function carregarRealizado(forcar) {
         data: m.data, tipo: m.tipo, origemMov: m.origem || '', op: ehOP ? m.origem_id : null, motivo: m.motivo || '', obsMov: m.obs || '',
       };
     });
+    /* A perda do dia é lançada como um PAR fora da OP: consumo −X e perda +X do mesmo
+       insumo, dia e linha. A OP já baixou esses sacos e já separa a perda
+       (perda_embalagem), então o par só reclassifica e soma zero — mostrar os dois
+       confundia a embalagem boa com a perda. Saem do realizado aos pares. */
+    {
+      const livres = r.consumo.filter((c) => !c.op && c.tipo === 'consumo' && c.qtd < 0);
+      const anular = new Set();
+      r.consumo.filter((c) => !c.op && c.tipo === 'perda' && c.qtd > 0).forEach((p) => {
+        const par = livres.find((c) => !anular.has(c) && c.insumoId === p.insumoId && c.data === p.data && c.linha === p.linha && Math.abs(c.qtd + p.qtd) < 1e-6);
+        if (par) { anular.add(par); anular.add(p); }
+      });
+      if (anular.size) r.consumo = r.consumo.filter((c) => !anular.has(c));
+    }
     /* Cada registro é um JOGO montado na linha: peso_inicial quando entra,
        peso_final quando sai. Jogo ainda rodando (sem devolução/peso final) não
        tem desgaste medido — contar o peso de entrada inteiro como gasto inflava
@@ -3418,9 +3432,9 @@ function _realCompartDoItem(item, real, rPlan, prodReal) {
     const nPorLinha = {};
     linhas.forEach((c) => { const ln = c.linha || '(sem linha)'; nPorLinha[ln] = (nPorLinha[ln] || 0) + 1; });
     const obsPorLinha = {};
-    Object.entries(porLinha).forEach(([ln, o]) => { obsPorLinha[ln] = `${cfg.desc} · ${fmtNum(o.qtd, 2)} ${un0} em ${nPorLinha[ln] || 0} lançamento(s) desta linha`; });
+    Object.entries(porLinha).forEach(([ln, o]) => { obsPorLinha[ln] = `${cfg.desc} · ${_fmtQ(o.qtd, un0)} ${un0} em ${nPorLinha[ln] || 0} lançamento(s) desta linha`; });
     return { porLinha, total: { qtd: q, valor: v }, origem: REAL_ORIGEM.AUTO, tipoLanc: 'consumo', lancs: linhas,
-             obs: `${cfg.desc} · ${fmtNum(q, 2)} ${un0} em ${linhas.length} lançamento(s)`, obsPorLinha, unidade: un0 };
+             obs: `${cfg.desc} · ${_fmtQ(q, un0)} ${un0} em ${linhas.length} lançamento(s)`, obsPorLinha, unidade: un0 };
   }
 
   if (cfg.fonte === 'desgaste') {                        // martelo, gaveta, grelha, eixos
@@ -3633,7 +3647,7 @@ function _realConsolidar(r) {
     if (nCad) partes.push(`${nCad} → custo do cadastro`);
     if (nPl) partes.push(`${nPl} sem custo em lugar nenhum → preço do plano`);
     const nMan = n((c) => c.origemMov && c.origemMov !== 'OP');
-    if (nMan) partes.push(`${nMan} acerto(s)/perda da planilha diária`);
+    if (nMan) partes.push(`${nMan} lançamento(s) do dia sem OP`);
     return partes.length ? ' · ' + partes.join(' · ') : '';
   };
   const _obsDiretoBase = (casados, rateado) => {
@@ -3641,12 +3655,12 @@ function _realConsolidar(r) {
     const meu = casados.reduce((a, c) => a + c.qtd, 0);
     const un = casados[0].unidade || '';
     if (casados.some((c) => c._medido)) {
-      return `${fmtNum(bruto, 2)} ${un} baixados em ${casados.length} lançamento(s) → ${fmtNum(meu, 2)} ${un} deste item (a OP aponta a perda saco a saco)`;
+      return `${_fmtQ(bruto, un)} ${un} baixados em ${casados.length} lançamento(s) → ${_fmtQ(meu, un)} ${un} deste item (a OP aponta a perda saco a saco)`;
     }
     if (rateado) {
-      return `${fmtNum(bruto, 2)} ${un} baixados em ${casados.length} lançamento(s) · o almoxarifado tem um insumo só para os dois itens do plano, então dividimos na proporção do planejado: ${fmtPct(casados[0]._fatia, 2)} = ${fmtNum(meu, 2)} ${un}`;
+      return `${_fmtQ(bruto, un)} ${un} baixados em ${casados.length} lançamento(s) · o almoxarifado tem um insumo só para os dois itens do plano, então dividimos na proporção do planejado: ${fmtPct(casados[0]._fatia, 2)} = ${_fmtQ(meu, un)} ${un}`;
     }
-    return `${fmtNum(meu, 2)} ${un} baixados em ${casados.length} lançamento(s)`;
+    return `${_fmtQ(meu, un)} ${un} baixados em ${casados.length} lançamento(s)`;
   };
 
   const diretos = diretosPlan.map((x) => {
@@ -4021,17 +4035,17 @@ function _realLinhaInsumo(d, escopo) {
   const razao = (ehDireto && d.viaFicha && planQtdPeloItem > 0.0001 && planQtdFlex > 0.0001)
     ? planQtdPeloItem / planQtdFlex : null;
   const baseDivergente = razao != null && (razao > 5 || razao < 0.2);
-  return `<tr${d.origem === REAL_ORIGEM.MANUAL ? ' style="background:#f0f9ff;"' : ''}>
-    <td><strong class="cp-cap-lnk" style="cursor:pointer;" title="Clique para ver de onde vem: planejado, cada lançamento, lote, NF e o desvio separado" onclick="state._capNav=[{tipo:'insumo',a:'${escopo}',b:'${id}'}];render();">${esc(_nomeInsumoLimpo(d.reg.item.insumo))} 🔍</strong>
+  return `<tr class="cp-real-click" title="Clique para ver de onde vem: cada lançamento, lote, NF e o desvio separado" onclick="state._capNav=[{tipo:'insumo',a:'${escopo}',b:'${id}'}];render();" style="cursor:pointer;${d.origem === REAL_ORIGEM.MANUAL ? 'background:#f0f9ff;' : ''}">
+    <td><strong>${esc(_nomeInsumoLimpo(d.reg.item.insumo))}</strong>
       <div class="cp-muted" style="font-size:10.5px;">${_realSelo(d.origem)}${d.proRata ? ' <span class="badge badge-gray" style="font-size:9px;">rateado pelo mês</span>' : ''}${baseDivergente ? ` <span class="badge badge-warning" style="font-size:9px;" title="Para esta produção o item do plano pede ${fmtNum(planQtdPeloItem, 2)} ${esc(un)} e a ficha técnica de insumos.html pede ${fmtNum(planQtdFlex, 2)} ${esc(un)}. O desvio é medido pela ficha, que é a dosagem de verdade; mas o item do plano está em outra base e vai continuar errando o orçamento do mês até ser corrigido na aba Config.">plano fora da ficha</span>` : ''} ${esc(_realObsDe(d, escopo))}</div></td>
-    <td class="cp-num">${planQtd == null ? `<span class="cp-muted" title="Item planejado direto em reais — não tem quantidade.">—</span>` : fmtNum(planQtd, 2) + (planUn && planUn !== un ? ` <span class="cp-muted" style="font-size:10px;">${esc(planUn)}</span>` : '')}<div class="cp-muted" style="font-size:10px;">${fmtBRL(d.plan)}</div></td>
-    <td class="cp-num">${d.planFlex == null ? '<span class="cp-muted">—</span>' : (planQtdFlex != null ? fmtNum(planQtdFlex, 2) + '<div class="cp-muted" style="font-size:10px;">' + fmtBRL(d.planFlex) + '</div>' : fmtBRL(d.planFlex))}${d.viaFicha ? '<div class="cp-muted" style="font-size:10px;">ficha técnica</div>' : (d.fator != null && d.fator !== 1 ? `<div class="cp-muted" style="font-size:10px;">${fmtPct(d.fator, 2)} do plano</div>` : '')}</td>
-    <td class="cp-num">${d.qtd == null ? '<span class="cp-muted">—</span>' : fmtNum(d.qtd, 2) + (un ? ' <span class="cp-muted" style="font-size:10px;">' + esc(un) + '</span>' : '')}</td>
+    <td class="cp-num">${planQtd == null ? `<span class="cp-muted" title="Item planejado direto em reais — não tem quantidade.">—</span>` : _fmtQ(planQtd, planUn) + (planUn && planUn !== un ? ` <span class="cp-muted" style="font-size:10px;">${esc(planUn)}</span>` : '')}<div class="cp-muted" style="font-size:10px;">${fmtBRL(d.plan)}</div></td>
+    <td class="cp-num">${d.planFlex == null ? '<span class="cp-muted">—</span>' : (planQtdFlex != null ? _fmtQ(planQtdFlex, un) + '<div class="cp-muted" style="font-size:10px;">' + fmtBRL(d.planFlex) + '</div>' : fmtBRL(d.planFlex))}${d.viaFicha ? '<div class="cp-muted" style="font-size:10px;">ficha técnica</div>' : (d.fator != null && d.fator !== 1 ? `<div class="cp-muted" style="font-size:10px;">${fmtPct(d.fator, 2)} do plano</div>` : '')}</td>
+    <td class="cp-num">${d.qtd == null ? '<span class="cp-muted">—</span>' : _fmtQ(d.qtd, un) + (un ? ' <span class="cp-muted" style="font-size:10px;">' + esc(un) + '</span>' : '')}</td>
     <td class="cp-num">${d.vu == null ? '<span class="cp-muted">—</span>' : fmtBRL(d.vu)}</td>
     <td class="cp-num"><strong>${fmtBRL(d.valor)}</strong></td>
     <td class="cp-num" style="color:${cor};font-weight:700;">${dif > 0 ? '+' : ''}${fmtBRL(dif)}
       ${Math.abs(base) > 0.01 ? `<div style="font-size:10px;font-weight:600;opacity:.85;">${dif > 0 ? '+' : ''}${fmtPct(dif / Math.abs(base), 2)}</div>` : ''}</td>
-    <td style="white-space:nowrap;">
+    <td style="white-space:nowrap;" onclick="event.stopPropagation()">
       <input class="form-input cp-input-sm" style="width:88px;" type="text" inputmode="decimal" placeholder="qtd"
         value="${aj.qtd != null ? fmtNum(aj.qtd, 2) : ''}" title="Quantidade à mão — em branco volta ao automático"
         onchange="setRealAjuste('qtd', '${escopo}', '${id}', this.value)">
@@ -4066,7 +4080,7 @@ function _realTabelaInsumos(titulo, ajuda, lista, escopo, totalPlan, totalReal) 
   const dif = Math.abs(totalReal - totalFlex) < 0.005 ? 0 : totalReal - totalFlex;
   return `<div class="card" style="margin-top:14px;">
     <h3 class="cp-h3">${titulo}</h3>
-    <p class="cp-ajuda">${ajuda} Ordenado pelo maior desvio; os dois campos da direita sobrescrevem o valor e, em branco, voltam ao automático. <strong>🔍 Clique no nome do insumo</strong> para ver de onde vem cada número.</p>
+    <p class="cp-ajuda">${ajuda} Ordenado pelo maior desvio; os dois campos da direita sobrescrevem o valor e, em branco, voltam ao automático. <strong>Clique na linha do insumo</strong> para ver de onde vem cada número.</p>
     <div class="table-wrap"><table>
       <thead><tr><th>Insumo</th>
         <th class="cp-num" title="O que o plano do mês inteiro previa: quantidade em cima, valor embaixo.">Plan. qtd / R$</th>
@@ -4187,7 +4201,7 @@ function renderPlanRealizado(r) {
 
   return cab + kpis + graf + tabProd + renderCapacidadeRealizada(escopo)
     + `<div style="margin-top:14px;">${_realExplicaAjustado([...det.diretos, ...det.compart])}</div>`
-    + _realTabelaInsumos('🧾 Insumos diretos', 'Realizado vem das baixas de insumos.html: por OP e acertos/perdas da planilha diária.', det.diretos, escopo, planD, cu.diretos)
+    + _realTabelaInsumos('🧾 Insumos diretos', 'Realizado vem das baixas de insumos.html: por OP e lançamentos do dia sem OP.', det.diretos, escopo, planD, cu.diretos)
     + _realTabelaInsumos('🔗 Insumos compartilhados', 'Cada um tem sua própria origem; onde não existe fonte no sistema, o realizado assume o planejado e a linha fica marcada.', det.compart, escopo, planC, cu.compart)
     + (cons.orfaos.length && escopo === '__TOTAL__' ? `<div class="card" style="margin-top:14px;">
         <h3 class="cp-h3">📎 Consumo lançado sem item no plano</h3>
@@ -4397,6 +4411,9 @@ function fecharModalCapacidade() { state._capNav = null; render(); }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && state && state._capNav) fecharModalCapacidade(); });
 
 const _capEsc = (v) => esc(v).replace(/'/g, '&#39;');
+// unidade que se conta (pallet, saco, bag, peça, rolo…) não tem vírgula
+function _decUn(un) { return /^(un|und|unid|unidade|sc|saco|sacos|pç|pc|peça|peca|peças|rolo|rolos|bag|big bag|pallet|pallets|cx|caixa|par)s?$/i.test(String(un || '').trim()) ? 0 : 2; }
+const _fmtQ = (v, un) => fmtNum(Number(v) || 0, _decUn(un));
 const _capLink = (txt, tipo, a, b, estilo) => `<a href="javascript:void 0" class="cp-cap-lnk" style="${estilo || ''}" onclick="event.stopPropagation();capIr('${tipo}','${_capEsc(a)}'${b != null ? `,'${_capEsc(b)}'` : ''})">${txt}</a>`;
 function _capOps(chave) {
   const [linha, turno] = String(chave || '*|*').split('|');
@@ -4515,12 +4532,12 @@ function _capTabelaInsumos(ops) {
     <tbody>${l.map(([k, q]) => {
       const dif = q.qtd - q.teo;
       return `<tr><td><strong>${esc(k)}</strong>${q.semCusto ? ` <span class="badge badge-warning" style="font-size:9px;" title="${q.semCusto} lançamento(s) sem custo: usada a média do mês ou o cadastro">custo estimado</span>` : ''}</td>
-      <td class="cp-num">${fmtNum(q.qtd, 2)} <span class="cp-muted">${esc(q.un || '')}</span></td><td class="cp-num">${q.teo ? fmtNum(q.teo, 2) : '—'}</td>
-      <td class="cp-num" style="${Math.abs(dif) > 0.005 && q.teo ? (dif > 0 ? 'color:var(--danger);' : 'color:var(--success);') : ''}">${q.teo && Math.abs(dif) > 0.005 ? (dif > 0 ? '+' : '') + fmtNum(dif, 2) : '—'}</td>
+      <td class="cp-num">${_fmtQ(q.qtd, q.un)} <span class="cp-muted">${esc(q.un || '')}</span></td><td class="cp-num">${q.teo ? _fmtQ(q.teo, q.un) : '—'}</td>
+      <td class="cp-num" style="${Math.abs(dif) > 0.005 && q.teo ? (dif > 0 ? 'color:var(--danger);' : 'color:var(--success);') : ''}">${q.teo && Math.abs(dif) > 0.005 ? (dif > 0 ? '+' : '') + _fmtQ(dif, q.un) : '—'}</td>
       <td class="cp-num">${q.qtd ? fmtBRL(q.valor / q.qtd) : '—'}</td><td class="cp-num"><strong>${fmtBRL(q.valor)}</strong></td><td class="cp-num">${ton > 0 ? fmtBRL(q.valor / ton) : '—'}</td></tr>`;
     }).join('')}
     <tr style="font-weight:800;background:#f8fafc;"><td>Total das OPs</td><td></td><td></td><td></td><td></td><td class="cp-num">${fmtBRL(tot)}</td><td class="cp-num">${ton > 0 ? fmtBRL(tot / ton) : '—'}</td></tr></tbody></table></div>
-    <p class="cp-ajuda" style="margin-top:4px;">Só as baixas feitas pela OP. Acertos da planilha diária e itens rateados (folha, energia, frete…) estão nas tabelas de insumos do Planejado × Realizado.</p>`;
+    <p class="cp-ajuda" style="margin-top:4px;">Só as baixas feitas pela OP. Lançamentos do dia sem OP e itens rateados (folha, energia, frete…) estão nas tabelas de insumos do Planejado × Realizado.</p>`;
 }
 function _capListaOps(ops) {
   return `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>OP <span class="cp-muted" style="font-weight:500;">(clique)</span></th><th>Dia</th><th>Linha · Turno</th><th>Encarregado</th><th>Produto</th><th class="cp-num">Qtd</th><th class="cp-num">Toneladas</th><th class="cp-num">H.T</th><th class="cp-num">H.P</th><th class="cp-num">Paradas</th></tr></thead>
@@ -4788,9 +4805,9 @@ function _capTelaInsumo(nav) {
   const selo = d.origem === REAL_ORIGEM.AUTO ? '<span class="badge badge-success">automático</span>' : d.origem === REAL_ORIGEM.MANUAL ? '<span class="badge badge-warning">ajuste manual</span>' : '<span class="badge badge-gray">sem fonte — repete o planejado</span>';
   const corDesv = Math.abs(desvio) < 0.01 ? '#64748b' : (desvio > 0 ? 'var(--danger)' : 'var(--success)');
   const kp = _capKpis([
-    _capKpi('Planejado do mês', fmtBRL(d.plan), planQtd != null ? `${fmtNum(planQtd, 2)} ${esc(planUn)}${precoPlano ? ' × ' + fmtBRL(precoPlano) : ''}` : 'em reais'),
+    _capKpi('Planejado do mês', fmtBRL(d.plan), planQtd != null ? `${_fmtQ(planQtd, planUn)} ${esc(planUn)}${precoPlano ? ' × ' + fmtBRL(precoPlano) : ''}` : 'em reais'),
     _capKpi('Plano ajustado', d.planFlex == null ? '—' : fmtBRL(d.planFlex), d.viaFicha ? 'pela ficha técnica' : (d.fator != null ? fmtPct(d.fator, 1) + ' da produção prevista' : (item.classificacao === 'FIXO' ? 'item fixo' : 'sem produção prevista'))),
-    _capKpi('Realizado', fmtBRL(d.valor), d.qtd != null ? `${fmtNum(d.qtd, 2)} ${esc(un)}${d.vu ? ' × ' + fmtBRL(d.vu) : ''}` : ''),
+    _capKpi('Realizado', fmtBRL(d.valor), d.qtd != null ? `${_fmtQ(d.qtd, un)} ${esc(un)}${d.vu ? ' × ' + fmtBRL(d.vu) : ''}` : ''),
     _capKpi('Desvio', (desvio > 0 ? '+' : '') + fmtBRL(desvio), Math.abs(base) > 0.01 ? fmtPct(desvio / Math.abs(base), 1) + ' sobre o ajustado' : '', corDesv),
   ]) + `<div style="margin:-4px 0 8px;font-size:12px;">Origem: ${selo} ${d.proRata ? '<span class="badge badge-gray">rateado pelos dias trabalhados</span>' : ''} · <span class="cp-muted">${esc(item.classe || '')} · ${esc(item.classificacao || '')} · ${ehDireto ? 'insumo direto' : 'compartilhado'}${escopo !== '__TOTAL__' ? ' · linha ' + esc(escopo) : ' · fábrica inteira'}</span></div>`;
 
@@ -4807,8 +4824,8 @@ function _capTelaInsumo(nav) {
     decomp = _capH4('🧩 O desvio, separado', 'realizado − planejado do mês = volume + consumo + preço')
       + `<div class="table-wrap"><table style="font-size:12.5px;"><tbody>
         ${lin('📦 Volume', vol, `produziu ${d.fator != null ? fmtPct(d.fator, 1) : '—'} do previsto: o plano justo cai de ${fmtBRL(d.plan)} para ${fmtBRL(d.planFlex != null ? d.planFlex : d.plan)}. Não é ganho nem perda de eficiência.`)}
-        ${lin('⚙️ Consumo', consumo, `gastou ${fmtNum(d.qtd, 2)} ${esc(un)} onde ${d.viaFicha ? 'a ficha técnica' : 'o plano'} pedia ${fmtNum(qtdFlex, 2)} (${d.qtd - qtdFlex > 0 ? '+' : ''}${fmtNum(d.qtd - qtdFlex, 2)}) × ${fmtBRL(precoPlano)} do plano`)}
-        ${lin('💲 Preço', preco, `pagou ${fmtBRL(Number(d.vu))} por ${esc(un)} contra ${fmtBRL(precoPlano)} do plano × ${fmtNum(d.qtd, 2)} ${esc(un)}`)}
+        ${lin('⚙️ Consumo', consumo, `gastou ${_fmtQ(d.qtd, un)} ${esc(un)} onde ${d.viaFicha ? 'a ficha técnica' : 'o plano'} pedia ${_fmtQ(qtdFlex, un)} (${d.qtd - qtdFlex > 0 ? '+' : ''}${_fmtQ(d.qtd - qtdFlex, un)}) × ${fmtBRL(precoPlano)} do plano`)}
+        ${lin('💲 Preço', preco, `pagou ${fmtBRL(Number(d.vu))} por ${esc(un)} contra ${fmtBRL(precoPlano)} do plano × ${_fmtQ(d.qtd, un)} ${esc(un)}`)}
         ${Math.abs(resto) > 0.5 ? lin('≈ Diferença de base', resto, 'o plano ajustado deste item usa a ficha técnica (base diferente do item do plano)') : ''}
         <tr style="background:#f8fafc;"><td><strong>Total</strong></td><td class="cp-num" style="font-weight:800;">${desvioCheio > 0 ? '+' : ''}${fmtBRL(desvioCheio)}</td></tr>
       </tbody></table></div>`;
@@ -4829,13 +4846,13 @@ function _capTelaInsumo(nav) {
     lancHtml += ls.length ? `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Dia</th><th>Origem</th><th>Linha</th><th>Produto</th><th class="cp-num">Qtd</th><th class="cp-num">Ficha técnica</th><th class="cp-num">R$/un</th><th class="cp-num">Valor</th></tr></thead>
       <tbody>${ls.map((c) => `<tr>
         <td style="white-space:nowrap;">${_fmtDataCurta(c.data)} <span class="cp-muted">${_capDiaSem(c.data).slice(0, 3)}</span></td>
-        <td>${c.op ? `<a href="javascript:void 0" class="cp-cap-lnk" style="font-family:monospace;font-size:11px;" onclick="capIr('op','${_capEsc(c.op)}')">${esc(c.op)}</a>` : `<span title="${esc(c.obsMov || '')}">${c.tipo === 'perda' ? 'perda' : 'acerto'} · ${esc(c.motivo || c.origemMov || '')}</span>`}</td>
+        <td>${c.op ? `<a href="javascript:void 0" class="cp-cap-lnk" style="font-family:monospace;font-size:11px;" onclick="capIr('op','${_capEsc(c.op)}')">${esc(c.op)}</a>` : `<span>${c.tipo === 'perda' ? 'Perda' : 'Consumo do dia'} <span class="cp-muted">(sem OP)</span></span>`}</td>
         <td>${esc(c.linha || '—')}</td><td>${esc(c.produto || '—')}</td>
-        <td class="cp-num">${fmtNum(c.qtd, 2)}${c._rateado ? `<div class="cp-muted" style="font-size:10px;">${fmtPct(c._fatia, 1)} de ${fmtNum(c._brutoQtd, 2)}</div>` : (c._medido && c._brutoQtd !== c.qtd ? `<div class="cp-muted" style="font-size:10px;">de ${fmtNum(c._brutoQtd, 2)} baixados</div>` : '')}</td>
-        <td class="cp-num">${c.qtdTeorica ? fmtNum(c.qtdTeorica * (c._fatia != null ? c._fatia : 1), 2) : '—'}</td>
+        <td class="cp-num">${_fmtQ(c.qtd, un)}${c._rateado ? `<div class="cp-muted" style="font-size:10px;">${fmtPct(c._fatia, 1)} de ${_fmtQ(c._brutoQtd, un)}</div>` : (c._medido && c._brutoQtd !== c.qtd ? `<div class="cp-muted" style="font-size:10px;">de ${_fmtQ(c._brutoQtd, un)} baixados</div>` : '')}</td>
+        <td class="cp-num">${c.qtdTeorica ? _fmtQ(c.qtdTeorica * (c._fatia != null ? c._fatia : 1), un) : '—'}</td>
         <td class="cp-num">${fmtBRL(c.custoUnit)} ${c._cuPlano ? '<span class="badge badge-warning" style="font-size:9px;">preço do plano</span>' : _capSeloCusto(c.custoFonte)}</td>
         <td class="cp-num"><strong>${fmtBRL(c.qtd * c.custoUnit)}</strong></td></tr>`).join('')}
-        <tr style="font-weight:800;background:#f8fafc;"><td colspan="4">Total (${ls.length} lançamento(s))</td><td class="cp-num">${fmtNum(ls.reduce((a, c) => a + c.qtd, 0), 2)}</td><td></td><td></td><td class="cp-num">${fmtBRL(ls.reduce((a, c) => a + c.qtd * c.custoUnit, 0))}</td></tr></tbody></table></div>` : '<p class="cp-ajuda">Nenhum lançamento neste recorte.</p>';
+        <tr style="font-weight:800;background:#f8fafc;"><td colspan="4">Total (${ls.length} lançamento(s))</td><td class="cp-num">${_fmtQ(ls.reduce((a, c) => a + c.qtd, 0), un)}</td><td></td><td></td><td class="cp-num">${fmtBRL(ls.reduce((a, c) => a + c.qtd * c.custoUnit, 0))}</td></tr></tbody></table></div>` : '<p class="cp-ajuda">Nenhum lançamento neste recorte.</p>';
   } else if (tl === 'fifo') {
     const ls = filtraLinha(reg.lancs || []).slice().sort((a, b) => String(a.data).localeCompare(String(b.data)));
     ls.forEach((c) => { porDia[c.data] = (porDia[c.data] || 0) + (Number(c.valor) || 0); });
@@ -4850,7 +4867,7 @@ function _capTelaInsumo(nav) {
       <tbody>${ls.map((c) => {
         const opm = /OP-[A-Z]+-\d{8}-\d+/.exec(c.obs || '');
         return `<tr><td style="white-space:nowrap;">${_fmtDataCurta(c.data)} <span class="cp-muted">${_capDiaSem(c.data).slice(0, 3)}</span></td><td>${esc(c.linha || '—')}</td>
-        <td>${opm ? `<a href="javascript:void 0" class="cp-cap-lnk" style="font-family:monospace;font-size:11px;" onclick="capIr('op','${_capEsc(opm[0])}')">${esc(opm[0])}</a>` : `<span class="cp-muted">${esc(c.obs || '')}</span>`}</td>
+        <td>${opm ? `<a href="javascript:void 0" class="cp-cap-lnk" style="font-family:monospace;font-size:11px;" onclick="capIr('op','${_capEsc(opm[0])}')">${esc(opm[0])}</a>` : `<span>${/perda/i.test(c.obs || '') ? 'Perda' : (Number(c.qtd) < 0 ? 'Ajuste de estoque' : 'Consumo do dia')} <span class="cp-muted">(sem OP)</span></span>`}</td>
         <td><a href="javascript:void 0" class="cp-cap-lnk" onclick="capIr('lote','${_capEsc(c.lote_id)}')">${nomeLote(c)}</a> ${c.custo_status === 'definitivo' ? '🟢' : '🟡'}</td>
         <td class="cp-num">${fmtNum(Number(c.qtd) || 0, 2)}</td><td class="cp-num">${fmtBRL(Number(c.custo_unit) || 0)}</td><td class="cp-num"><strong>${fmtBRL(Number(c.valor) || 0)}</strong></td></tr>`;
       }).join('')}</tbody></table></div>`;
@@ -4886,14 +4903,14 @@ function _capTelaInsumo(nav) {
       return x ? { ln, x } : null;
     }).filter(Boolean);
     if (linhas.length) porLinhaHtml = _capH4('🏭 Por linha', 'clique numa linha para abrir só ela') + `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Linha</th><th class="cp-num">Planejado</th><th class="cp-num">Plano ajustado</th><th class="cp-num">Qtd real</th><th class="cp-num">Realizado</th><th class="cp-num">Desvio</th></tr></thead>
-      <tbody>${linhas.map(({ ln, x }) => { const b = x.planFlex != null ? x.planFlex : x.plan, dv = x.valor - b; return `<tr style="cursor:pointer;" onclick="capIr('insumo','${_capEsc(ln)}','${_capEsc(id)}')"><td><strong class="cp-cap-lnk">${esc(ln)}</strong></td><td class="cp-num">${fmtBRL(x.plan)}</td><td class="cp-num">${x.planFlex == null ? '—' : fmtBRL(x.planFlex)}</td><td class="cp-num">${x.qtd == null ? '—' : fmtNum(x.qtd, 2)}</td><td class="cp-num"><strong>${fmtBRL(x.valor)}</strong></td><td class="cp-num" style="color:${Math.abs(dv) < 0.01 ? '#64748b' : (dv > 0 ? 'var(--danger)' : 'var(--success)')};font-weight:700;">${dv > 0 ? '+' : ''}${fmtBRL(dv)}</td></tr>`; }).join('')}</tbody></table></div>`;
+      <tbody>${linhas.map(({ ln, x }) => { const b = x.planFlex != null ? x.planFlex : x.plan, dv = x.valor - b; return `<tr style="cursor:pointer;" onclick="capIr('insumo','${_capEsc(ln)}','${_capEsc(id)}')"><td><strong class="cp-cap-lnk">${esc(ln)}</strong></td><td class="cp-num">${fmtBRL(x.plan)}</td><td class="cp-num">${x.planFlex == null ? '—' : fmtBRL(x.planFlex)}</td><td class="cp-num">${x.qtd == null ? '—' : _fmtQ(x.qtd, un)}</td><td class="cp-num"><strong>${fmtBRL(x.valor)}</strong></td><td class="cp-num" style="color:${Math.abs(dv) < 0.01 ? '#64748b' : (dv > 0 ? 'var(--danger)' : 'var(--success)')};font-weight:700;">${dv > 0 ? '+' : ''}${fmtBRL(dv)}</td></tr>`; }).join('')}</tbody></table></div>`;
   }
   // como foi planejado
   const regra = { pallet: 'produção ÷ sacos por pallet', direta: '1 por unidade produzida', manual: 'quantidade digitada no plano', mp_10: 'sacos × 10 kg ÷ 1000', mp_20: 'sacos × 20 kg ÷ 1000', mp_25: 'sacos × 25 kg ÷ 1000', mp_caulim_total: '25 kg + big bags + granel em toneladas' }[item.formulaQtd] || (item.unidade === 'ton' ? 'R$ por tonelada × tonelagem' : (item.especial ? 'regra própria do item (' + item.especial + ')' : 'valor do mês'));
   const planHtml = `<div class="cp-modal-formula" style="font-size:12px;line-height:1.7;">
     <div><strong>Regra do plano:</strong> ${esc(regra)}${item.produtoBase ? ` · produto ${esc(DESTINOS[item.produtoBase] || item.produtoBase)}` : ''}</div>
-    ${planQtd != null ? `<div><strong>Planejado:</strong> ${fmtNum(planQtd, 2)} ${esc(planUn)}${precoPlano ? ` × ${fmtBRL(precoPlano)}` : ''} = <strong>${fmtBRL(d.plan)}</strong></div>` : `<div><strong>Planejado:</strong> ${fmtBRL(d.plan)}</div>`}
-    ${d.planFlex != null ? `<div><strong>Plano ajustado:</strong> ${d.viaFicha ? `ficha técnica (insumos.html) aplicada ao que as OPs produziram = ${fmtNum(qtdFlex, 2)} ${esc(un)}` : `${fmtBRL(d.plan)} × ${fmtPct(d.fator, 1)} da produção prevista`} = <strong>${fmtBRL(d.planFlex)}</strong></div>` : (item.classificacao === 'FIXO' ? '<div><strong>Item fixo:</strong> não encolhe com a produção.</div>' : '<div><strong>Plano ajustado:</strong> — o plano não previa produção do produto deste item neste recorte.</div>')}
+    ${planQtd != null ? `<div><strong>Planejado:</strong> ${_fmtQ(planQtd, planUn)} ${esc(planUn)}${precoPlano ? ` × ${fmtBRL(precoPlano)}` : ''} = <strong>${fmtBRL(d.plan)}</strong></div>` : `<div><strong>Planejado:</strong> ${fmtBRL(d.plan)}</div>`}
+    ${d.planFlex != null ? `<div><strong>Plano ajustado:</strong> ${d.viaFicha ? `ficha técnica (insumos.html) aplicada ao que as OPs produziram = ${_fmtQ(qtdFlex, un)} ${esc(un)}` : `${fmtBRL(d.plan)} × ${fmtPct(d.fator, 1)} da produção prevista`} = <strong>${fmtBRL(d.planFlex)}</strong></div>` : (item.classificacao === 'FIXO' ? '<div><strong>Item fixo:</strong> não encolhe com a produção.</div>' : '<div><strong>Plano ajustado:</strong> — o plano não previa produção do produto deste item neste recorte.</div>')}
     <div><strong>Realizado:</strong> ${esc(reg.obs || '')}</div>
   </div>`;
   return kp + decomp
@@ -4930,7 +4947,7 @@ function _capTelaLote(nav) {
       </div>`
     + _capH4('Baixas deste lote no mês', '') + (ls.length ? `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Dia</th><th>Linha</th><th>Origem</th><th class="cp-num">Qtd</th><th class="cp-num">Valor</th></tr></thead>
       <tbody>${ls.map((c) => { const opm = /OP-[A-Z]+-\d{8}-\d+/.exec(c.obs || ''); return `<tr><td>${_fmtDataCurta(c.data)} <span class="cp-muted">${_capDiaSem(c.data).slice(0, 3)}</span></td><td>${esc(c.linha || '—')}</td>
-        <td>${opm ? `<a href="javascript:void 0" class="cp-cap-lnk" style="font-family:monospace;font-size:11px;" onclick="capIr('op','${_capEsc(opm[0])}')">${esc(opm[0])}</a>` : `<span class="cp-muted">${esc(c.obs || '')}</span>`}</td>
+        <td>${opm ? `<a href="javascript:void 0" class="cp-cap-lnk" style="font-family:monospace;font-size:11px;" onclick="capIr('op','${_capEsc(opm[0])}')">${esc(opm[0])}</a>` : `<span>${/perda/i.test(c.obs || '') ? 'Perda' : (Number(c.qtd) < 0 ? 'Ajuste de estoque' : 'Consumo do dia')} <span class="cp-muted">(sem OP)</span></span>`}</td>
         <td class="cp-num">${fmtNum(Number(c.qtd) || 0, 2)}</td><td class="cp-num">${fmtBRL(Number(c.valor) || 0)}</td></tr>`; }).join('')}</tbody></table></div>` : '<p class="cp-ajuda">Nenhuma baixa deste lote no mês.</p>');
 }
 
@@ -4995,7 +5012,7 @@ function renderCapacidadeRealizada(escopo) {
     const chave = esc(x.linha).replace(/'/g, '&#39;') + '|' + (total ? '*' : esc(x.turno).replace(/'/g, '&#39;'));
     const fab = x.linha === '*';
     return `<tr class="cp-cap-click" title="Clique para ver o dia a dia, as OPs e as paradas" onclick="abrirModalCapacidade('${chave}')" style="cursor:pointer;${fab ? 'font-weight:800;background:#042D4D;color:#C9FF64;' : (total ? `font-weight:800;background:${fundo};` : '')}">
-      <td style="border-left:${fab ? '6px solid #C9FF64' : `6px solid ${cor}`};">${total ? 'Total ' + (x.linha === '*' ? 'da fábrica' : esc(x.linha)) : esc(x.turno)} <span class="cp-muted" style="font-size:10px;">🔍</span>${x.semCadastro && !total ? ' <span class="badge badge-warning" style="font-size:9px;" title="Turno da OP não existe no cadastro de turnos: sem jornada para comparar">sem cadastro</span>' : ''}${!total && !x.semCadastro && !x.noPlano ? ' <span class="badge badge-warning" style="font-size:9px;" title="Este turno rodou nesta linha mas não está no planejamento">fora do plano</span>' : ''}</td>
+      <td style="border-left:${fab ? '6px solid #C9FF64' : `6px solid ${cor}`};">${total ? 'Total ' + (x.linha === '*' ? 'da fábrica' : esc(x.linha)) : esc(x.turno)}${x.semCadastro && !total ? ' <span class="badge badge-warning" style="font-size:9px;" title="Turno da OP não existe no cadastro de turnos: sem jornada para comparar">sem cadastro</span>' : ''}${!total && !x.semCadastro && !x.noPlano ? ' <span class="badge badge-warning" style="font-size:9px;" title="Este turno rodou nesta linha mas não está no planejamento">fora do plano</span>' : ''}</td>
       <td class="cp-num">${x.nDias}${x.diasParados && x.diasParados.length ? `<div style="font-size:10px;color:var(--danger);" title="Dia de trabalho do calendário do plano sem nenhuma OP neste turno: ${x.diasParados.map(_fmtDataCurta).join(', ')}">+${x.diasParados.length} parado(s)</div>` : ''}</td><td class="cp-num">${_fmtH(x.jornada)}</td>
       <td class="cp-num">${_fmtH(x.ht)}</td><td class="cp-num">${_fmtH(x.hp)}</td><td class="cp-num">${_fmtH(x.apont)}</td>
       <td class="cp-num" style="color:${fab ? 'inherit' : corE};">${x.efic == null ? '—' : fmtPct(x.efic, 1)}${ep != null && !total ? `<div class="cp-muted" style="font-size:10px;">plano ${fmtPct(ep, 0)}</div>` : ''}</td>
@@ -5022,7 +5039,7 @@ function renderCapacidadeRealizada(escopo) {
     <p class="cp-ajuda"><strong>Jornada</strong> = horário do turno no cadastro (menos refeição) × dias de trabalho do calendário do plano até o último dia com OP — dia sem OP no turno entra como <strong>parado</strong> (jornada inteira ociosa). <strong>Apontado</strong> = H.T + H.P das OPs.
       <strong>Hora extra</strong> = o que passou da jornada no dia (dia sem expediente no cadastro conta inteiro). <strong>Ociosa</strong> = jornada que ficou sem apontamento.
       <strong>Efic. real</strong> = H.T ÷ Apontado, comparada com o ⚡ Eficiência do plano. <strong>H. extra prog.</strong> = ⏰ H.Extra/dia do plano × dias com produção.
-      <strong>🔍 Clique em qualquer linha</strong> para abrir o dia a dia com as OPs e as paradas.</p>
+      <strong>Clique em qualquer linha</strong> para abrir o dia a dia com as OPs e as paradas.</p>
     <div class="table-wrap"><table>
       <thead><tr><th>Turno</th><th class="cp-num">Dias</th><th class="cp-num">Jornada</th><th class="cp-num">H.T</th><th class="cp-num">H.P</th><th class="cp-num">Apontado</th><th class="cp-num">Efic. real</th><th class="cp-num">Ocupação</th><th class="cp-num" title="⏰ H.Extra/dia do plano × dias com produção">H. extra prog.</th><th class="cp-num">H. extra real</th><th class="cp-num">Ociosa</th></tr></thead>
       <tbody>${corpo}${Object.keys(porLinha).length > 1 ? linhaTab(tot, true) : ''}</tbody>
