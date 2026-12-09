@@ -3177,6 +3177,17 @@ async function carregarRealizado(forcar) {
         .gte('data', per.ini).lte('data', per.fim));
       r.custoNF = nfs && !nfs.error ? (nfs.data || []) : [];
     } catch (e) { r.custoNF = []; }
+    /* (09/12) Entradas do mês: TODA nota lançada (estoque e aplicado), com os arquivos
+       — coluna "Entradas" ao lado do consumo no modal do insumo. Mais os fechamentos de
+       lenha do período (preço combinado e a NF do fechamento). */
+    try {
+      const [ent, fech] = await Promise.all([
+        selectTodos(_supabase.from('vw_entradas_nf').select('id,nf_id,nf_numero,serie,fornecedor_nome,data,data_emissao,arquivos,item_id,nome,texto_nota,unidade,qtd,valor_unit,valor,destino,natureza_nome,centro_custo_nome,linha,custo_item,pedidos').gte('data', per.ini).lte('data', per.fim)),
+        _supabase.from('lenha_fechamentos').select('id,numero,fornecedor_nome,periodo_ini,periodo_fim,preco_m3,total_m3,valor_total,status,nf_numero,nf_arquivo,nf_nome').lte('periodo_ini', per.fim).gte('periodo_fim', per.ini),
+      ]);
+      r.entradasNF = ent && !ent.error ? (ent.data || []) : [];
+      r.fechLenha = fech && !fech.error ? (fech.data || []) : [];
+    } catch (e) { r.entradasNF = []; r.fechLenha = []; }
     r.ops = prod.data || [];
     const nomeInsumo = {}; (insu.data || []).forEach((i) => { nomeInsumo[i.id] = i; });
     const linhaDaOp = {}; r.ops.forEach((o) => { if (o.op_numero) linhaDaOp[o.op_numero] = o.linha; });
@@ -4819,6 +4830,14 @@ function _capMiniBarrasDia(pontos, rotuloValor) {
       <text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle" font-size="9.5" fill="#475569">${_fmtDataCurta(p.d)}</text></g>`;
   }).join('')}</svg></div>`;
 }
+async function abrirArquivoNF(path) {
+  try {
+    const { data, error } = await _supabase.storage.from('documentos').createSignedUrl(path, 900);
+    if (error) throw error;
+    window.open(data.signedUrl, '_blank');
+  } catch (e) { console.error('[nota]', e); try { toast('Não abriu a nota: ' + (e.message || e), 'danger'); } catch (_) {} }
+}
+const _capArqLinks = (arqs) => (Array.isArray(arqs) ? arqs : []).map((a) => `<a href="javascript:void 0" class="cp-cap-lnk" style="white-space:nowrap;" title="Abrir ${esc(a.nome || '')}" onclick="event.stopPropagation();abrirArquivoNF('${_capEsc(a.path)}')">${a.tipo === 'xml' ? '🧾 XML' : a.tipo === 'imagem' ? '🖼️ foto' : '📄 PDF'}</a>`).join(' ');
 const _capSeloCusto = (f) => ({ lancamento: '', media: '<span class="badge badge-warning" style="font-size:9px;" title="Lançamento sem custo: usada a média ponderada das baixas por OP do mês">média do mês</span>',
   cadastro: '<span class="badge badge-warning" style="font-size:9px;" title="Lançamento sem custo e sem média: usado o custo do cadastro do insumo">cadastro</span>',
   sem: '<span class="badge badge-danger" style="font-size:9px;">sem custo</span>' }[f] || '');
@@ -4927,7 +4946,7 @@ function _capTelaInsumo(nav) {
     const ls = (reg.lancs || []).filter((c) => fr(c.linha) > 0).slice().sort((a, b) => String(a.data).localeCompare(String(b.data)));
     ls.forEach((c) => { porDia[c.data] = (porDia[c.data] || 0) + (Number(c.valor) || 0) * fr(c.linha); });
     lancHtml += `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Dia</th><th>NF</th><th>Fornecedor</th><th>Item</th><th>Natureza</th><th>Centro de custo</th><th>Linha</th><th class="cp-num">Qtd</th><th class="cp-num">Valor${escopo !== '__TOTAL__' ? ' (desta linha)' : ''}</th></tr></thead>
-      <tbody>${ls.map((c) => `<tr><td>${_fmtDataCurta(c.data)}</td><td><strong>${esc(c.nf_numero || '')}</strong>${c.pedidos ? `<div class="cp-muted" style="font-size:10px;">pedido ${esc(c.pedidos)}</div>` : ''}</td><td>${esc(c.fornecedor_nome || '')}</td><td>${esc(c.nome || '')}</td>
+      <tbody>${ls.map((c) => `<tr><td>${_fmtDataCurta(c.data)}</td><td><strong>${esc(c.nf_numero || '')}</strong> ${_capArqLinks((((state._real || {}).entradasNF || []).find((e) => e.id === c.id) || {}).arquivos)}${c.pedidos ? `<div class="cp-muted" style="font-size:10px;">pedido ${esc(c.pedidos)}</div>` : ''}</td><td>${esc(c.fornecedor_nome || '')}</td><td>${esc(c.nome || '')}</td>
         <td class="cp-muted" style="font-size:11px;">${esc(c.natureza_nome || '—')}</td><td class="cp-muted" style="font-size:11px;">${esc(c.centro_custo_nome || '—')}</td>
         <td>${c.linha ? esc(c.linha) : `<span class="cp-muted">rateado${escopo !== '__TOTAL__' ? ' ' + fmtPct(fr(null), 1) : ''}</span>`}</td>
         <td class="cp-num">${_fmtQ(c.qtd, c.unidade)} <span class="cp-muted">${esc(c.unidade || '')}</span></td><td class="cp-num"><strong>${fmtBRL((Number(c.valor) || 0) * fr(c.linha))}</strong></td></tr>`).join('')}</tbody></table></div>
@@ -4937,6 +4956,30 @@ function _capTelaInsumo(nav) {
       <tbody>${Object.entries(reg.rateio || {}).filter(([ln]) => escopo === '__TOTAL__' || ln === escopo).map(([ln, t]) => `<tr><td>${esc(ln)}</td><td class="cp-num">${fmtNum(t, 2)}</td><td class="cp-num">${fmtBRL(reg.rsTon)}</td><td class="cp-num">${fmtBRL(t * reg.rsTon)}</td></tr>`).join('')}</tbody></table></div>`;
   } else if (d.origem === REAL_ORIGEM.SEM_FONTE) {
     lancHtml += alertBox('info', `<strong>Não existe lançamento deste item no sistema</strong> (${esc(reg.obs || 'sem origem mapeada')}). Por isso o realizado <strong>repete o planejado</strong>${d.proRata ? ', proporcional aos dias úteis já trabalhados' : ''} e o desvio fica zero. Ele ganha realizado de verdade quando a entrada de NF / solicitação (etapa 6) ligar a compra a este item.`);
+  }
+  // ── 📥 Entradas do mês: o que foi COMPRADO deste item, ao lado do que foi consumido
+  const insumoIds = new Set((reg.lancs || []).map((c) => c.insumoId || c.item_id).filter(Boolean));
+  const entradas = ((state._real || {}).entradasNF || []).filter((e) => e.custo_item === id || (e.item_id && insumoIds.has(e.item_id)))
+    .filter((e) => escopo === '__TOTAL__' || !e.linha || e.linha === escopo)
+    .sort((a, b) => String(a.data).localeCompare(String(b.data)));
+  const fechs = id === 'lenha' ? ((state._real || {}).fechLenha || []).filter((f) => f.status !== 'cancelado') : [];
+  let entradasHtml = '';
+  if (entradas.length || fechs.length) {
+    const totEnt = entradas.reduce((a, e) => a + (Number(e.valor) || 0), 0) + fechs.reduce((a, f) => a + (Number(f.valor_total) || 0), 0);
+    entradasHtml = _capH4('📥 Entradas do mês', 'o que foi comprado — clique em 📄 para abrir a nota')
+      + `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">${_capKpi('Comprado no mês', fmtBRL(totEnt), `${new Set(entradas.map((e) => e.nf_id)).size + fechs.length} documento(s)`)}${_capKpi('Consumido (realizado)', fmtBRL(d.valor), 'o que entrou no custo')}${_capKpi('Diferença', fmtBRL(totEnt - d.valor), totEnt - d.valor > 0 ? 'comprado a mais (foi para o estoque)' : 'consumido do estoque anterior', '#475569')}</div>`
+      + (entradas.length ? `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Dia</th><th>NF</th><th>Nota</th><th>Fornecedor</th><th>Item (como está na nota)</th><th class="cp-num">Qtd</th><th class="cp-num">R$/un</th><th class="cp-num">Valor</th><th>Destino</th><th>Pedido</th></tr></thead>
+        <tbody>${entradas.map((e) => `<tr><td style="white-space:nowrap;">${_fmtDataCurta(e.data)}</td><td><strong>${esc(e.nf_numero || '')}</strong>${e.serie ? `<span class="cp-muted">/${esc(e.serie)}</span>` : ''}</td>
+          <td>${_capArqLinks(e.arquivos) || '<span class="cp-muted">sem arquivo</span>'}</td><td>${esc(e.fornecedor_nome || '')}</td>
+          <td>${esc(e.texto_nota || e.nome || '')}${e.texto_nota && e.texto_nota !== e.nome ? `<div class="cp-muted" style="font-size:10px;">cadastro: ${esc(e.nome)}</div>` : ''}</td>
+          <td class="cp-num">${_fmtQ(e.qtd, e.unidade)} <span class="cp-muted">${esc(e.unidade || '')}</span></td><td class="cp-num">${e.qtd ? fmtBRL((Number(e.valor) || 0) / e.qtd) : '—'}</td><td class="cp-num"><strong>${fmtBRL(e.valor)}</strong></td>
+          <td>${e.destino === 'aplicado' ? '🔧 aplicado' : '📦 estoque'}${e.linha ? `<div class="cp-muted" style="font-size:10px;">${esc(e.linha)}</div>` : ''}</td><td>${e.pedidos ? '#' + esc(e.pedidos) : '<span class="cp-muted">avulso</span>'}</td></tr>`).join('')}</tbody></table></div>` : '')
+      + (fechs.length ? `<div class="table-wrap" style="margin-top:6px;"><table style="font-size:12px;"><thead><tr><th>Fechamento</th><th>Fornecedor</th><th>Período</th><th class="cp-num">m³</th><th class="cp-num">R$/m³</th><th class="cp-num">Valor</th><th>NF</th></tr></thead>
+        <tbody>${fechs.map((f) => `<tr><td><strong>${esc(f.numero || '')}</strong></td><td>${esc(f.fornecedor_nome || '')}</td><td>${_fmtDataCurta(f.periodo_ini)} a ${_fmtDataCurta(f.periodo_fim)}</td>
+          <td class="cp-num">${fmtNum(Number(f.total_m3) || 0, 2)}</td><td class="cp-num">${fmtBRL(f.preco_m3)}</td><td class="cp-num"><strong>${fmtBRL(f.valor_total)}</strong></td>
+          <td>${f.nf_numero ? esc(f.nf_numero) + ' ' : ''}${f.nf_arquivo ? `<a href="javascript:void 0" class="cp-cap-lnk" onclick="abrirArquivoNF('${_capEsc(f.nf_arquivo)}')">📄 abrir</a>` : '<span class="cp-muted">NF pendente</span>'}</td></tr>`).join('')}</tbody></table></div>` : '');
+  } else {
+    entradasHtml = _capH4('📥 Entradas do mês', '') + '<p class="cp-ajuda">Nenhuma nota lançada deste item no mês (Solicitações → Recebimentos → 🧾 Entrada por NF).</p>';
   }
   const pts = Object.entries(porDia).filter(([dd]) => dd && dd !== 'null' && dd !== 'undefined').sort((a, b) => a[0].localeCompare(b[0])).map(([dd, v]) => ({ d: dd, v }));
   // por linha (só no total)
@@ -4959,7 +5002,9 @@ function _capTelaInsumo(nav) {
   </div>`;
   return kp + decomp
     + (pts.length ? _capH4('📊 Realizado por dia', '') + _capMiniBarrasDia(pts, (v) => fmtBRL(v).replace('R$', '').trim()) : '')
-    + _capH4('🔎 De onde vem o realizado', '') + lancHtml
+    + `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(520px,1fr));gap:16px;align-items:start;">
+        <div>${_capH4('🔎 Consumo — de onde vem o realizado', '') + lancHtml}</div>
+        <div>${entradasHtml}</div></div>`
     + porLinhaHtml
     + _capH4('🧮 Como o planejado foi calculado', '') + planHtml;
 }
@@ -5015,7 +5060,7 @@ function renderModalCapacidade() {
       : nav.tipo === 'insumo' ? _capTelaInsumo(nav) : nav.tipo === 'lote' ? _capTelaLote(nav) : '';
   } catch (e) { console.error('[modal capacidade]', e); corpo = alertBox('critico', 'Erro ao montar esta tela: ' + esc(e.message)); }
   return `<div class="cp-modal-overlay cp-cap-modal" onclick="if(event.target===this) fecharModalCapacidade();">
-    <div class="cp-modal-box cp-modal-box-largo" style="max-width:1200px;">
+    <div class="cp-modal-box cp-modal-box-largo" style="max-width:${nav.tipo === 'insumo' ? '1500px' : '1200px'};width:96vw;">
       <div class="cp-modal-header" style="position:sticky;top:0;background:#fff;z-index:2;gap:10px;">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;">
           ${st.length > 1 ? `<button onclick="capVoltar()" title="Voltar para a tela anterior (${esc(rotulo(st[st.length - 2]))})" style="display:inline-flex;align-items:center;gap:6px;background:#042D4D;color:#C9FF64;border:none;border-radius:10px;padding:9px 16px;font-size:14px;font-weight:800;cursor:pointer;box-shadow:0 2px 6px rgba(4,45,77,.25);">⬅ Voltar</button>` : ''}

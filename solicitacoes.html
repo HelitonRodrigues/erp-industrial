@@ -660,7 +660,7 @@ async function init(){
        ERRADO — a consulta corta em 1000 linhas por padrão. */
     safe(_supabase.from('v_insumos_saldo').select('id,saldo')),
     /* fornecedores: recebimento de solicitação aprovada SEM pedido gera o pedido aqui mesmo */
-    safe(_supabase.from('almoxarifado_fornecedores').select('id,razao_social,nome_fantasia').order('nome_fantasia')),
+    safe(_supabase.from('almoxarifado_fornecedores').select('id,razao_social,nome_fantasia,cnpj').order('nome_fantasia')),
   ]);
   _comprasCots=await safe(_supabase.from('compras_cotacoes').select('id,numero,solicitacao_id,status,tipo,comprador,enviada_em,historico').in('status',['aberta','aguardando_aprovacao','devolvida']));
   // EPIs do cadastro entram na lista de "+ Adicionar Produto" das solicitações
@@ -699,7 +699,7 @@ async function init(){
       status:i.status||'ativo',
       _insumo:true,
     }));
-  _fornecedores=(forns||[]).map(f=>({id:f.id,nome:f.nome_fantasia||f.razao_social||''})).filter(f=>f.nome);_solicitacoes=sols;_comprasSols=comprasSols;_comprasPeds=comprasPeds||[];_comprasRecs=comprasRecs||[];_itens=[...itens,...episItens,...insumosItens];_centrosCusto=ccs;_naturezas=nats;_funcionarios=funcs;
+  _fornecedores=(forns||[]).map(f=>({id:f.id,nome:f.nome_fantasia||f.razao_social||'',razao:f.razao_social||'',cnpj:String(f.cnpj||'').replace(/\D/g,'')})).filter(f=>f.nome);_solicitacoes=sols;_comprasSols=comprasSols;_comprasPeds=comprasPeds||[];_comprasRecs=comprasRecs||[];_itens=[...itens,...episItens,...insumosItens];_centrosCusto=ccs;_naturezas=nats;_funcionarios=funcs;
   await _dedupRecebimentosDB();
   const optsFunc='<option value="">Selecione...</option>'+_funcionarios.map(f=>`<option value="${(f.nome||'').replace(/"/g,'&quot;')}">${f.nome}</option>`).join('');
   document.querySelectorAll('.func-select').forEach(sel=>{const cur=sel.value;sel.innerHTML=optsFunc;sel.value=cur;});
@@ -1443,11 +1443,72 @@ function _nfNatDe(txt){const c=_nfCod(txt);return c?(_naturezas||[]).find(n=>n.c
 function _nfCcDe(txt){const c=_nfCod(txt);return c?(_centrosCusto||[]).find(n=>n.codigo===c)||null:null;}
 function nfAbrir(){
   if(typeof guardAction==='function'&&!guardAction('solicitacoes','edit'))return;
-  _nf={forn:'',numero:'',serie:'',emissao:new Date().toISOString().slice(0,10),entrada:new Date().toISOString().slice(0,10),frete:0,desconto:0,obs:'',itens:[]};
+  _nf={forn:'',numero:'',serie:'',chave:'',cnpj:'',emissao:new Date().toISOString().slice(0,10),entrada:new Date().toISOString().slice(0,10),frete:0,desconto:0,obs:'',itens:[],arquivos:[],aliases:null};
   nfAddItem();nfRender();
+  _supabase.from('compras_aliases').select('fornecedor_id,texto_norm,insumo_id').then(({data})=>{if(_nf)_nf.aliases=data||[];},()=>{});
   document.getElementById('m-nf').classList.remove('hidden');
 }
-function nfAddItem(){_nf.itens.push({uid:_nfUid(),nomeBusca:'',itemId:null,nome:'',un:'',tipo:'',qtd:0,vu:0,destino:'aplicado',aloc:{},natId:'',ccId:''});}
+function nfAddItem(){_nf.itens.push({uid:_nfUid(),nomeBusca:'',itemId:null,nome:'',un:'',tipo:'',qtd:0,vu:0,destino:'aplicado',aloc:{},natId:'',ccId:'',textoNota:'',unNota:''});}
+/* ── nota anexada: PDF/foto só anexa; XML da NF-e preenche a nota sozinho ── */
+const _nfSTOP=new Set(['DE','DA','DO','DAS','DOS','COM','C','P','PARA','E','EM','TIPO','A','O','UN','UND','UNID','PC','PCS','PÇ','CX','KG','M','MT','L','LT','RS','R','VALOR','TOTAL','UNIT','UNITARIO','QTD','QTDE','REF','COD','CODIGO']);
+const _nfToks=s=>String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/[^A-Z0-9/,.\- ]+/g,' ').replace(/[,.](?=\D|$)/g,' ').split(/\s+/).filter(Boolean);
+const _nfAliasNorm=d=>_nfToks(d).filter(t=>!_nfSTOP.has(t)).join(' ').slice(0,120); // igual ao compras.html (compras_aliases)
+const _nfNormNome=x=>String(x||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/\s+/g,' ').trim();
+async function nfAnexar(files){
+  for(const f of Array.from(files||[])){
+    _nf.arquivos.push(f);
+    const nome=(f.name||'').toLowerCase();
+    if(nome.endsWith('.xml')||f.type==='text/xml'||f.type==='application/xml'){
+      try{_nfLerXml(await f.text());}catch(e){toast('Não consegui ler o XML: '+(e.message||e),'warning');}
+    }
+  }
+  nfRender();
+}
+function nfTirarArquivo(ix){_nf.arquivos.splice(ix,1);nfRender();}
+function _nfLerXml(txt){
+  const doc=new DOMParser().parseFromString(txt,'text/xml');
+  const g=(el,tag)=>{if(!el)return '';const x=el.getElementsByTagName(tag)[0];return x?x.textContent.trim():'';};
+  const ide=doc.getElementsByTagName('ide')[0],emit=doc.getElementsByTagName('emit')[0],tot=doc.getElementsByTagName('ICMSTot')[0];
+  if(!ide||!emit){toast('Esse XML não é de NF-e: anexei o arquivo, mas preencha a nota à mão.','warning');return;}
+  const inf=doc.getElementsByTagName('infNFe')[0];
+  _nf.numero=g(ide,'nNF')||_nf.numero;_nf.serie=g(ide,'serie')||_nf.serie;
+  _nf.emissao=(g(ide,'dhEmi')||g(ide,'dEmi')||'').slice(0,10)||_nf.emissao;
+  _nf.chave=inf?String(inf.getAttribute('Id')||'').replace(/^NFe/,''):'';
+  _nf.cnpj=(g(emit,'CNPJ')||g(emit,'CPF')).replace(/\D/g,'');
+  const xNome=g(emit,'xFant')||g(emit,'xNome');
+  const fo=(_fornecedores||[]).find(f=>_nf.cnpj&&f.cnpj===_nf.cnpj)
+    ||(_fornecedores||[]).find(f=>_nfNormNome(f.nome)===_nfNormNome(xNome)||_nfNormNome(f.razao)===_nfNormNome(g(emit,'xNome')));
+  _nf.forn=fo?fo.nome:xNome;
+  _nf.frete=Number(g(tot,'vFrete'))||0;_nf.desconto=Number(g(tot,'vDesc'))||0;
+  const fid=fo?fo.id:null;
+  const itens=[];
+  Array.from(doc.getElementsByTagName('det')).forEach(det=>{
+    const pr=det.getElementsByTagName('prod')[0];if(!pr)return;
+    const xProd=g(pr,'xProd'),cProd=g(pr,'cProd');
+    // casa com o cadastro: apelido aprendido (por fornecedor) → nome igual → código igual
+    const an=_nfAliasNorm(xProd);
+    const al=fid&&(_nf.aliases||[]).find(a=>a.fornecedor_id===fid&&a.texto_norm===an);
+    const cad=(al&&(_itens||[]).find(x=>x.id===al.insumo_id))
+      ||(_itens||[]).find(x=>_nfNormNome(x.nome)===_nfNormNome(xProd))
+      ||(cProd?(_itens||[]).find(x=>x.codigo&&String(x.codigo).toUpperCase()===cProd.toUpperCase()):null);
+    const it={uid:_nfUid(),nomeBusca:cad?cad.nome:'',itemId:null,nome:'',un:'',tipo:'',qtd:Number(g(pr,'qCom'))||0,vu:Number(g(pr,'vUnCom'))||0,destino:'aplicado',aloc:{},natId:'',ccId:'',textoNota:xProd,unNota:g(pr,'uCom'),viaApelido:!!al};
+    itens.push(it);
+  });
+  if(itens.length){
+    _nf.itens=itens;
+    // aplica o casamento (destino, saldo em aberto…) sem perder a quantidade e o preço da nota
+    itens.forEach(it=>{if(it.nomeBusca){const q=it.qtd,v=it.vu;_nfAplicarItem(it,it.nomeBusca);it.qtd=q;it.vu=v;_nfAutoAlocar(it);}});
+  }
+  const faltam=itens.filter(i=>!i.itemId).length;
+  toast(`XML lido: NF ${_nf.numero} · ${_nf.forn} · ${itens.length} item(ns)${faltam?` — ${faltam} sem cadastro, escolha na lista`:''}.`,faltam?'warning':'success');
+}
+function _nfAplicarItem(it,valor){
+  it.nomeBusca=valor;
+  const achou=(_itens||[]).find(x=>(x.nome||'').toLowerCase()===String(valor).toLowerCase().trim());
+  it.itemId=achou?achou.id:null;it.nome=achou?achou.nome:valor;it.un=achou?(achou.unidade||'un'):'';it.tipo=achou?(achou._epi?'epi':achou._insumo?'insumo':'almox'):'';
+  it.destino=achou&&(achou._epi||Number(achou.estoque_minimo)>0)?'estoque':'aplicado';
+  return achou;
+}
 function nfRemItem(uid){_nf.itens=_nf.itens.filter(x=>x.uid!==uid);if(!_nf.itens.length)nfAddItem();nfRender();}
 function _nfLinhasAbertas(itemId){
   if(!itemId)return [];
@@ -1482,11 +1543,8 @@ function _nfSobra(it){return Math.max(0,(Number(it.qtd)||0)-Object.values(it.alo
 function nfSetItem(uid,campo,valor){
   const it=_nf.itens.find(x=>x.uid===uid);if(!it)return;
   if(campo==='nome'){
-    it.nomeBusca=valor;
-    const achou=(_itens||[]).find(x=>(x.nome||'').toLowerCase()===String(valor).toLowerCase().trim());
-    it.itemId=achou?achou.id:null;it.nome=achou?achou.nome:valor;it.un=achou?(achou.unidade||'un'):'';it.tipo=achou?(achou._epi?'epi':achou._insumo?'insumo':'almox'):'';
     // estoque quando o item tem estoque mínimo (ou é EPI); senão é aplicado direto
-    it.destino=achou&&(achou._epi||Number(achou.estoque_minimo)>0)?'estoque':'aplicado';
+    const achou=_nfAplicarItem(it,valor);it.viaApelido=false;
     if(achou&&!it.vu)it.vu=Number(achou.custo_unitario)||0;
     _nfAutoAlocar(it);
     const l0=_nfLinhasAbertas(it.itemId)[0];if(l0&&l0.preco&&!Number(it.vu))it.vu=l0.preco;
@@ -1515,7 +1573,13 @@ function nfRender(){
   const el=document.getElementById('nf-corpo');if(!el||!_nf)return;
   const dl=`<datalist id="nf-forn-lista">${(_fornecedores||[]).map(f=>`<option value="${_nfEsc(f.nome)}">`).join('')}</datalist>
     <datalist id="nf-item-lista">${(_itens||[]).filter(i=>i.status!=='inativo').map(i=>`<option value="${_nfEsc(i.nome)}">`).join('')}</datalist>`;
-  const cab=`<div style="display:grid;grid-template-columns:2fr 1fr .6fr 1fr 1fr;gap:10px;margin-bottom:10px;">
+  const anexo=`<div style="border:2px dashed #94a3b8;border-radius:12px;padding:10px 12px;margin-bottom:12px;background:#f8fafc;display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+      <label class="btn btn-secondary btn-sm" style="cursor:pointer;">📎 Anexar a nota<input type="file" multiple accept=".xml,.pdf,image/*" style="display:none;" onchange="nfAnexar(this.files);this.value='';"></label>
+      <span style="font-size:12px;color:#475569;">PDF ou foto da nota e, se tiver, o <strong>XML</strong> — com o XML a nota se preenche sozinha (fornecedor, número, itens, quantidades, preços, frete e desconto).</span>
+      ${_nf.arquivos.length?`<div style="width:100%;display:flex;gap:6px;flex-wrap:wrap;">${_nf.arquivos.map((f,ix)=>`<span style="background:#e0f2fe;border-radius:999px;padding:3px 10px;font-size:12px;">${/\.xml$/i.test(f.name||'')?'🧾':'📄'} ${_nfEsc(f.name||'arquivo')} <a href="javascript:void 0" style="color:#dc2626;text-decoration:none;" onclick="nfTirarArquivo(${ix})">✕</a></span>`).join('')}</div>`:''}
+      ${_nf.chave?`<div style="width:100%;font-size:11px;color:#64748b;">Chave: ${_nfEsc(_nf.chave)}${_nf.cnpj?' · CNPJ '+_nfEsc(_nf.cnpj):''}</div>`:''}
+    </div>`;
+  const cab=anexo+`<div style="display:grid;grid-template-columns:2fr 1fr .6fr 1fr 1fr;gap:10px;margin-bottom:10px;">
       <div class="form-group"><label class="form-label">Fornecedor da nota <span class="req">*</span></label><input class="form-input" list="nf-forn-lista" value="${_nfEsc(_nf.forn)}" onchange="nfSetCab('forn',this.value)" placeholder="Digite ou escolha"></div>
       <div class="form-group"><label class="form-label">Nº da NF <span class="req">*</span></label><input class="form-input" value="${_nfEsc(_nf.numero)}" onchange="nfSetCab('numero',this.value)"></div>
       <div class="form-group"><label class="form-label">Série</label><input class="form-input" value="${_nfEsc(_nf.serie)}" onchange="nfSetCab('serie',this.value)"></div>
@@ -1546,8 +1610,8 @@ function nfRender(){
         </div></div>`:'';
     return `<div style="border:1.5px solid ${excesso?'#fca5a5':'#e2e8f0'};border-radius:12px;padding:10px 12px;margin-bottom:10px;background:#fff;">
       <div style="display:grid;grid-template-columns:2.4fr .8fr 1fr 1fr auto;gap:8px;align-items:end;">
-        <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:11px;">Item ${n+1} da nota <span class="req">*</span></label><input class="form-input" list="nf-item-lista" value="${_nfEsc(it.nomeBusca||it.nome)}" onchange="nfSetItem('${it.uid}','nome',this.value)" placeholder="Digite o nome do item do cadastro">
-          ${it.nomeBusca&&!it.itemId?'<div style="font-size:11px;color:#dc2626;">Item não encontrado no cadastro — escolha da lista.</div>':''}</div>
+        <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:11px;">Item ${n+1} da nota <span class="req">*</span>${it.textoNota?` <span style="font-weight:500;color:#64748b;">— na nota: <strong>${_nfEsc(it.textoNota)}</strong>${it.unNota?' ('+_nfEsc(it.unNota)+')':''}${it.viaApelido?' · ✅ reconhecido':''}</span>`:''}</label><input class="form-input" list="nf-item-lista" value="${_nfEsc(it.nomeBusca||it.nome)}" onchange="nfSetItem('${it.uid}','nome',this.value)" placeholder="Digite o nome do item do cadastro">
+          ${it.nomeBusca&&!it.itemId?'<div style="font-size:11px;color:#dc2626;">Item não encontrado no cadastro — escolha da lista.</div>':''}${!it.nomeBusca&&it.textoNota?'<div style="font-size:11px;color:#b45309;">Escolha qual item do cadastro é este — da próxima vez o sistema reconhece sozinho.</div>':''}</div>
         <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:11px;">Qtd${it.un?' ('+_nfEsc(it.un)+')':''}</label><input type="number" min="0" step="0.01" class="form-input" value="${it.qtd||''}" onchange="nfSetItem('${it.uid}','qtd',this.value)"></div>
         <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:11px;">R$ unitário</label><input type="number" min="0" step="0.0001" class="form-input" value="${it.vu||''}" oninput="nfSetItem('${it.uid}','vu',this.value)"></div>
         <div style="font-size:12px;"><div class="form-label" style="font-size:11px;">Total</div><strong id="nf-vt-${it.uid}" style="color:#15803d;">${_nfBRL((Number(it.qtd)||0)*(Number(it.vu)||0))}</strong></div>
@@ -1583,7 +1647,13 @@ async function nfSalvar(){
   if(!String(N.forn).trim()){toast('Informe o fornecedor da nota.','warning');return;}
   if(!String(N.numero).trim()){toast('Informe o número da NF.','warning');return;}
   if(!itens.length){toast('Informe ao menos um item com quantidade.','warning');return;}
-  if(N.itens.some(it=>(it.nomeBusca||it.nome)&&!it.itemId)){toast('Tem item que não está no cadastro. Escolha da lista.','warning');return;}
+  if(N.itens.some(it=>(it.nomeBusca||it.nome||it.textoNota)&&!it.itemId)){toast('Tem item da nota sem o item do cadastro escolhido. Escolha da lista.','warning');return;}
+  // nota repetida?
+  try{
+    const{data:ja}=await _supabase.from('nf_entradas').select('id,data_entrada,fornecedor_nome').eq('numero',String(N.numero).trim()).eq('status','lancada');
+    const mesmo=(ja||[]).find(x=>_nfNormNome(x.fornecedor_nome)===_nfNormNome(N.forn));
+    if(mesmo&&!confirm(`A NF ${N.numero} de ${N.forn} já foi lançada em ${mesmo.data_entrada}. Lançar de novo vai DUPLICAR o recebimento e o estoque.\n\nLançar mesmo assim?`))return;
+  }catch(e){}
   for(const it of itens){
     const tot=Object.values(it.aloc).reduce((a,q)=>a+(Number(q)||0),0);
     if(tot>Number(it.qtd)+1e-6){toast(`"${it.nome}": distribuído (${qShow(tot)}) passa da quantidade da nota (${qShow(it.qtd)}).`,'danger');return;}
@@ -1595,9 +1665,25 @@ async function nfSalvar(){
   try{
     const fo=(_fornecedores||[]).find(f=>f.nome.toLowerCase()===String(N.forn).toLowerCase().trim());
     const T=_nfTotais();
-    const{data:nfRow,error:eNf}=await db(_supabase.from('nf_entradas').insert({numero:String(N.numero).trim(),serie:N.serie||null,fornecedor_id:fo?fo.id:null,fornecedor_nome:fo?fo.nome:String(N.forn).trim(),
+    const{data:nfRow,error:eNf}=await db(_supabase.from('nf_entradas').insert({numero:String(N.numero).trim(),serie:N.serie||null,chave:N.chave||null,cnpj:N.cnpj||null,fornecedor_id:fo?fo.id:null,fornecedor_nome:fo?fo.nome:String(N.forn).trim(),
       data_emissao:N.emissao||null,data_entrada:N.entrada,valor_produtos:T.prod,desconto:Number(N.desconto)||0,frete:Number(N.frete)||0,valor_total:T.final,obs:N.obs||null,recebido_por:resp}).select().single(),'gravar a nota');
     if(eNf||!nfRow)throw new Error((eNf&&eNf.message)||'a nota não foi gravada (rodou a migration 207?)');
+    // arquivos da nota (PDF/foto/XML) no Storage privado 'documentos' — nunca base64 no banco
+    if(N.arquivos.length){
+      const arqs=[];
+      for(const f of N.arquivos){
+        const path=`notas/${nfRow.id}/${Date.now()}_${String(f.name||'nota').replace(/[^\w.\-]+/g,'_')}`;
+        const up=await _supabase.storage.from('documentos').upload(path,f,{upsert:false,contentType:f.type||(/\.xml$/i.test(f.name||'')?'text/xml':undefined)});
+        if(up.error)toast('A nota foi lançada, mas o arquivo "'+(f.name||'')+'" não subiu: '+up.error.message,'warning');
+        else arqs.push({path,nome:f.name||'nota',tipo:/\.xml$/i.test(f.name||'')?'xml':(String(f.type||'').startsWith('image/')?'imagem':'pdf')});
+      }
+      if(arqs.length)await db(_supabase.from('nf_entradas').update({arquivos:arqs}).eq('id',nfRow.id),'anexar a nota');
+    }
+    // aprende: "texto da nota deste fornecedor" = item do cadastro (o XML seguinte casa sozinho)
+    if(fo){
+      const novos=itens.filter(it=>it.textoNota&&it.itemId&&!it.viaApelido).map(it=>({fornecedor_id:fo.id,texto:String(it.textoNota).slice(0,200),texto_norm:_nfAliasNorm(it.textoNota),insumo_id:it.itemId,criado_por:resp}));
+      if(novos.length){try{await _supabase.from('compras_aliases').upsert(novos,{onConflict:'fornecedor_id,texto_norm'});}catch(e){}}
+    }
     // por pedido: o que vai entrar em cada recebimento
     const porPedido={}; // pedidoId → {pedido, itens:[{insumo_id,nome,qtd,valor_unitario}], partes:[nfItemId...]}
     for(const it of itens){
@@ -1617,6 +1703,7 @@ async function nfSalvar(){
           valor_unit:Number(it.vu)||0,valor_total:Number((pt.q*vuNota).toFixed(2)),destino,
           natureza_id:nat?nat.id:null,natureza_nome:nat?(nat.codigo+' - '+nat.nome):(pt.l&&pt.l.si&&pt.l.si.natureza)||null,
           centro_custo_id:cc?cc.id:null,centro_custo_nome:cc?(cc.codigo+' - '+cc.nome):(pt.l&&pt.l.si&&pt.l.si.centro_custo)||null,
+          texto_nota:it.textoNota||null,
           obs:pt.l?(pt.l.tipo==='pedido'?'pedido #'+pt.l.pedido.numero:'solicitação #'+pt.l.sol.numero):'avulso (sem pedido)'}).select().single(),'gravar item da nota');
         if(eNi||!ni)throw new Error((eNi&&eNi.message)||'item da nota não gravado');
         // estoque: só o que fica no estoque
