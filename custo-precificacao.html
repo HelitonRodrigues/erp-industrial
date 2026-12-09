@@ -3191,7 +3191,7 @@ async function carregarRealizado(forcar) {
          Antes só lia origem=OP — o stretch, que só entra pela planilha, aparecia R$ 0. */
       selectTodos(_supabase.from('insumos_movimentos').select('insumo_id,data,tipo,quantidade,qtd_teorica,custo_unitario,origem,origem_id,produto,motivo,obs').in('tipo', ['consumo', 'perda']).gte('data', per.ini).lte('data', per.fim)),
       _supabase.from('insumos').select('id,nome,unidade_estoque,custo_unitario'),
-      _supabase.from('desgaste_registros').select('peca,linha,data_retirada,data_devolucao,peso_inicial,peso_final,quantidade,peso_unitario').gte('data_retirada', per.ini).lte('data_retirada', per.fim),
+      _supabase.from('desgaste_registros').select('id,peca,linha,data_retirada,data_devolucao,peso_inicial,peso_final,quantidade,peso_unitario').gte('data_retirada', per.ini).lte('data_retirada', per.fim),
       _supabase.from('desgaste_padroes').select('peca,peso_novo,peso_descarte'),
       selectTodos(_supabase.from('abastecimento_registros').select('data,litros,tipo_veiculo,veiculo_nome,veiculo_placa,terceiro_nome').gte('data', per.ini).lt('data', per.fim + 'T23:59:59')),
       _supabase.from('abastecimento_entradas').select('data,litros,valor_litro').order('data', { ascending: false }).limit(12),
@@ -3312,6 +3312,24 @@ async function carregarRealizado(forcar) {
         pecas: Number(d.quantidade) || 0,
       };
     });
+    /* (09/12) Custo real do jogo: desgaste_estoque guarda valor_total + NF de cada
+       jogo que entra. Registro → jogo usado nele (registro_id). Jogo usado/sem valor
+       → último jogo NOVO com valor da mesma peça até a data da montagem. */
+    try {
+      const est = await _supabase.from('desgaste_estoque').select('id,peca,condicao,quantidade,valor_total,nota_fiscal,data_entrada,registro_id').order('data_entrada', { ascending: true }).limit(2000);
+      if (est.error) throw est.error;
+      const jogos = (est.data || []).map((j) => ({ ...j, peca: String(j.peca || '').toLowerCase(), rsPeca: (Number(j.valor_total) > 0 && Number(j.quantidade) > 0) ? Number(j.valor_total) / Number(j.quantidade) : 0 }));
+      const porReg = {}; jogos.forEach((j) => { if (j.registro_id) porReg[j.registro_id] = j; });
+      r.desgaste.forEach((d, i) => {
+        const id = ((desg.data || [])[i] || {}).id; d.id = id;
+        const j = id ? porReg[id] : null;
+        if (j && j.rsPeca > 0) { d.rsPeca = j.rsPeca; d.origemPreco = 'jogo' + (j.nota_fiscal ? ' · NF ' + j.nota_fiscal : ''); return; }
+        const ref = d.dataRet || '9999';
+        const novos = jogos.filter((x) => x.peca === d.peca && x.rsPeca > 0 && String(x.data_entrada || '') <= ref);
+        const ult = novos[novos.length - 1];
+        if (ult) { d.rsPeca = ult.rsPeca; d.origemPreco = 'último jogo novo' + (ult.nota_fiscal ? ' · NF ' + ult.nota_fiscal : '') + (j && j.condicao === 'usado' ? ' (jogo reaproveitado)' : ''); }
+      });
+    } catch (e) { console.warn('desgaste_estoque sem custo', e); }
     r.padroes = {};
     (padr.data || []).forEach((x) => { r.padroes[String(x.peca || '').toLowerCase()] = { novo: Number(x.peso_novo) || 0, descarte: Number(x.peso_descarte) || 0 }; });
     r.diesel = (abast.data || []).map((a) => ({ tipo: String(a.tipo_veiculo || '').toLowerCase(), litros: Number(a.litros) || 0, data: String(a.data || '').slice(0, 10), veiculo: a.veiculo_nome || a.terceiro_nome || '', placa: a.veiculo_placa || '' }));
@@ -3568,19 +3586,29 @@ function _realCompartDoItem(item, real, rPlan, prodReal) {
       kg += d.kg;
     });
     if (kg <= 0) return zeroMedido(abertos ? `${abertos} jogo(s) montado(s) e ainda sem devolução — nada medido no mês` : 'nenhuma troca registrada no mês');
-    let q = 0, v = 0;
-    Object.values(porLinha).forEach((o) => {
-      o.qtd = util > 0 ? o.kg / util : 0;      // kg gastos ÷ massa útil = peças equivalentes
-      o.valor = o.qtd * preco; q += o.qtd; v += o.valor;
+    /* (09/12) R$/peça REAL do jogo (desgaste.html: valor + NF); sem valor → preço do plano */
+    let q = 0, v = 0, nReal = 0, nPlano = 0;
+    regs.forEach((d) => {
+      d.preco = d.rsPeca > 0 ? d.rsPeca : preco;
+      d.fontePreco = d.rsPeca > 0 ? d.origemPreco : 'preço do plano';
+      d.valor = util > 0 ? d.kg / util * d.preco : 0;
+      if (!d.aberto && d.kg > 0) { if (d.rsPeca > 0) nReal++; else nPlano++; }
     });
+    Object.entries(porLinha).forEach(([ln, o]) => {
+      o.qtd = util > 0 ? o.kg / util : 0;      // kg gastos ÷ massa útil = peças equivalentes
+      o.valor = regs.filter((d) => (d.linha || '(sem linha)') === ln).reduce((a, d) => a + d.valor, 0);
+      q += o.qtd; v += o.valor;
+    });
+    const precoMedio = q > 0 ? v / q : preco;
     /* Cada registro do desgaste.html é um JOGO inteiro; a conta do custo é por
        PEÇA. Deixo as duas leituras à vista pra dar pra conferir com a tela do
        desgaste: jogos fechados, kg medidos e o quanto isso dá em peças. */
-    const frase = (nJogos, nAbertos, nKg) => `${nJogos} jogo(s) fechado(s)${nAbertos ? ` (+${nAbertos} ainda na máquina, não entra)` : ''} · ${fmtNum(nKg, 2)} kg medidos ÷ ${fmtNum(util, 2)} kg úteis por peça (${origemUtil}) = ${fmtNum(nKg / util, 2)} peças${nJogos > 0 ? ` ≈ ${fmtNum((nKg / util) / nJogos, 1)} por jogo` : ''} · × ${fmtBRL(preco)} por peça`;
+    const fontePreco = nReal && !nPlano ? 'custo real do jogo' : (nReal ? `${nReal} jogo(s) com custo real, ${nPlano} pelo plano` : 'preço do plano — jogo sem valor no desgaste.html');
+    const frase = (nJogos, nAbertos, nKg, pm) => `${nJogos} jogo(s) fechado(s)${nAbertos ? ` (+${nAbertos} ainda na máquina, não entra)` : ''} · ${fmtNum(nKg, 2)} kg medidos ÷ ${fmtNum(util, 2)} kg úteis por peça (${origemUtil}) = ${fmtNum(nKg / util, 2)} peças${nJogos > 0 ? ` ≈ ${fmtNum((nKg / util) / nJogos, 1)} por jogo` : ''} · × ${fmtBRL(pm)} por peça (${fontePreco})`;
     const obsPorLinha = {};
-    Object.entries(porLinha).forEach(([ln, o]) => { obsPorLinha[ln] = frase(o.jogos, o.abertos, o.kg); });
-    return { porLinha, total: { qtd: q, valor: v }, origem: REAL_ORIGEM.AUTO, tipoLanc: 'desgaste', lancs: regs, util, preco,
-             obs: frase(jogos, abertos, kg), obsPorLinha,
+    Object.entries(porLinha).forEach(([ln, o]) => { obsPorLinha[ln] = frase(o.jogos, o.abertos, o.kg, o.qtd > 0 ? o.valor / o.qtd : preco); });
+    return { porLinha, total: { qtd: q, valor: v }, origem: REAL_ORIGEM.AUTO, tipoLanc: 'desgaste', lancs: regs, util, preco: precoMedio, precoPlano: preco,
+             obs: frase(jogos, abertos, kg, precoMedio), obsPorLinha,
              unidade: 'peça' };
   }
 
@@ -4998,13 +5026,16 @@ function _capTelaInsumo(nav) {
       }).join('')}</tbody></table></div>`;
   } else if (tl === 'desgaste') {
     const ls = filtraLinha(reg.lancs || []);
-    ls.forEach((c) => { if (!c.aberto && c.dataDev) porDia[c.dataDev] = (porDia[c.dataDev] || 0) + (reg.util > 0 ? c.kg / reg.util * reg.preco : 0); });
-    lancHtml += `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Linha</th><th>Montado em</th><th>Retirado em</th><th class="cp-num">Peso entrada</th><th class="cp-num">Peso saída</th><th class="cp-num">kg gastos</th><th class="cp-num">Peças equivalentes</th><th class="cp-num">Valor</th><th>Situação</th></tr></thead>
+    const pc = (c) => (c.preco > 0 ? c.preco : (reg.precoPlano || reg.preco || 0));
+    ls.forEach((c) => { if (!c.aberto && c.dataDev) porDia[c.dataDev] = (porDia[c.dataDev] || 0) + (reg.util > 0 ? c.kg / reg.util * pc(c) : 0); });
+    lancHtml += `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Linha</th><th>Montado em</th><th>Retirado em</th><th class="cp-num">Peso entrada</th><th class="cp-num">Peso saída</th><th class="cp-num">kg gastos</th><th class="cp-num">Peças equivalentes</th><th class="cp-num">R$/peça</th><th class="cp-num">Valor</th><th>Situação</th></tr></thead>
       <tbody>${ls.map((c) => `<tr${c.aberto ? ' style="opacity:.65;"' : ''}><td>${esc(c.linha || '—')}</td><td>${c.dataRet ? _fmtDataCurta(c.dataRet) : '—'}</td><td>${c.dataDev ? _fmtDataCurta(c.dataDev) : '—'}</td>
         <td class="cp-num">${fmtNum(c.pesoInicial, 2)} kg</td><td class="cp-num">${c.pesoFinal != null ? fmtNum(c.pesoFinal, 2) + ' kg' : '—'}</td><td class="cp-num">${c.aberto ? '—' : fmtNum(c.kg, 2)}</td>
-        <td class="cp-num">${!c.aberto && reg.util > 0 ? fmtNum(c.kg / reg.util, 2) : '—'}</td><td class="cp-num">${!c.aberto && reg.util > 0 ? fmtBRL(c.kg / reg.util * reg.preco) : '—'}</td>
+        <td class="cp-num">${!c.aberto && reg.util > 0 ? fmtNum(c.kg / reg.util, 2) : '—'}</td>
+        <td class="cp-num">${fmtBRL(pc(c))}<div style="font-size:9.5px;${c.rsPeca > 0 ? 'color:#166534;' : 'color:#b45309;'}">${esc(c.rsPeca > 0 ? c.origemPreco : 'preço do plano')}</div></td>
+        <td class="cp-num">${!c.aberto && reg.util > 0 ? fmtBRL(c.kg / reg.util * pc(c)) : '—'}</td>
         <td>${c.aberto ? '<span class="badge badge-gray" style="font-size:9.5px;">ainda na máquina — não entra</span>' : '<span class="badge badge-success" style="font-size:9.5px;">jogo fechado</span>'}</td></tr>`).join('')}</tbody></table></div>
-      <p class="cp-ajuda" style="margin-top:4px;">Peças equivalentes = kg gastos ÷ ${fmtNum(reg.util || 0, 2)} kg úteis por peça · valor = peças × ${fmtBRL(reg.preco || 0)} (preço da peça no plano — vira o custo do lote quando o desgaste entrar no FIFO).</p>`;
+      <p class="cp-ajuda" style="margin-top:4px;">Peças equivalentes = kg gastos ÷ ${fmtNum(reg.util || 0, 2)} kg úteis por peça · valor = peças × R$/peça do <strong>jogo montado</strong> (valor + NF lançados no estoque do desgaste.html). Jogo reaproveitado ou sem valor usa o último jogo novo da mesma peça; sem nenhum, o preço do plano (${fmtBRL(reg.precoPlano || 0)}) — em laranja.</p>`;
   } else if (tl === 'diesel') {
     const ls = (reg.lancs || []).slice().sort((a, b) => String(a.data).localeCompare(String(b.data)));
     const fr = escopo === '__TOTAL__' ? 1 : (reg.tonTotal > 0 ? (reg.rateio[escopo] || 0) / reg.tonTotal : 0);

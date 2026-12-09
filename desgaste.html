@@ -272,13 +272,13 @@
     <div style="display:flex;flex-direction:column;gap:12px;">
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
         <div class="form-group"><label class="form-label">Peça <span class="req">*</span></label>
-          <select id="e-peca" class="form-input"></select></div>
+          <select id="e-peca" class="form-input" onchange="carregarNFsDesgaste()"></select></div>
         <div class="form-group"><label class="form-label">Condição <span class="req">*</span></label>
-          <select id="e-cond" class="form-input"><option value="novo">Novo</option><option value="usado">Usado</option></select></div>
+          <select id="e-cond" class="form-input" onchange="estoquePintarPorPeca()"><option value="novo">Novo</option><option value="usado">Usado</option></select></div>
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
         <div class="form-group"><label class="form-label">Qtd. de peças no jogo <span class="req">*</span></label>
-          <input id="e-qtd" type="number" min="1" step="1" inputmode="numeric" class="form-input"></div>
+          <input id="e-qtd" type="number" min="1" step="1" inputmode="numeric" class="form-input" oninput="estoquePintarPorPeca()"></div>
         <div class="form-group"><label class="form-label">Peso do jogo (kg)</label>
           <input id="e-peso" type="number" step="0.001" inputmode="decimal" class="form-input"></div>
         <div class="form-group"><label class="form-label">Data de entrada</label>
@@ -287,6 +287,17 @@
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
         <div class="form-group"><label class="form-label">Fornecedor</label><input id="e-forn" type="text" class="form-input"></div>
         <div class="form-group"><label class="form-label">Observações</label><input id="e-obs" type="text" class="form-input"></div>
+      </div>
+      <div id="e-custo-box" style="background:#f0fdf4;border:1.2px solid #bbf7d0;border-radius:12px;padding:12px 14px;">
+        <div style="font-size:11px;font-weight:700;color:#166534;text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px;">🧾 Nota e custo do jogo <span style="font-weight:400;text-transform:none;color:#64748b;">— entra no custo realizado da precificação</span></div>
+        <div class="form-group" style="margin-bottom:8px;"><label class="form-label">Puxar da nota lançada (Entrada por NF)</label>
+          <select id="e-nf-item" class="form-input" onchange="estoqueEscolherNF()"><option value="">— digitar manualmente —</option></select></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
+          <div class="form-group"><label class="form-label">Nº da NF</label><input id="e-nf" type="text" class="form-input"></div>
+          <div class="form-group"><label class="form-label">Valor do jogo (R$) <span id="e-valor-req" class="req">*</span></label><input id="e-valor" type="number" step="0.01" min="0" inputmode="decimal" class="form-input" oninput="estoquePintarPorPeca()"></div>
+          <div class="form-group"><label class="form-label">R$ por peça</label><div id="e-valor-peca" class="form-input" style="background:#fff;color:#166534;font-weight:700;">—</div></div>
+        </div>
+        <p style="font-size:11px;color:#64748b;margin:6px 0 0;">Jogo <strong>usado</strong> (reaproveitado) não precisa de valor: o custo dele é o do último jogo novo da mesma peça.</p>
       </div>
 
       <div style="background:#f8fafc;border:1.2px solid #e2e8f0;border-radius:12px;padding:14px;">
@@ -787,14 +798,14 @@ const pesoPorPeca = (j) => {
 };
 
 // Igual à listagem de registros: a foto grande fica fora da lista.
-const COLS_ESTOQUE_LISTA = 'id,peca,condicao,quantidade,peso_total,fornecedor,obs,data_entrada,status,registro_id,usado_em,tem_foto,foto_thumb';
+const COLS_ESTOQUE_LISTA = 'id,peca,condicao,quantidade,peso_total,fornecedor,obs,data_entrada,status,registro_id,usado_em,tem_foto,foto_thumb,valor_total,nota_fiscal,nf_entrada_item_id';
 
 async function carregarEstoque() {
   try {
     let { data, error } = await _supabase.from(TABELA_ESTOQUE).select(COLS_ESTOQUE_LISTA).order('data_entrada', { ascending: false }).limit(1000);
     if (error) {
       // tabela da primeira versão: sem peso_total/foto. Traz tudo e adapta.
-      if (/peso_total|tem_foto|foto_thumb/i.test(error.message || '')) {
+      if (/peso_total|tem_foto|foto_thumb|valor_total|nota_fiscal|nf_entrada/i.test(error.message || '')) {
         const r2 = await _supabase.from(TABELA_ESTOQUE).select('*').order('data_entrada', { ascending: false }).limit(1000);
         if (r2.error) throw r2.error;
         data = (r2.data || []).map(x => Object.assign({}, x, { tem_foto: !!x.foto, foto_thumb: x.foto_thumb || null, foto: undefined }));
@@ -905,7 +916,7 @@ function secaoEstoque(cd, js) {
       + '<td class="num"><strong>' + (j.quantidade || 0) + '</strong></td>'
       + '<td class="num"><strong>' + (kg > 0 ? num(kg, 2) : '—') + '</strong></td>'
       + '<td style="font-size:12px;">' + dataBR(j.data_entrada) + '</td>'
-      + '<td style="font-size:12px;">' + esc(j.fornecedor || '—') + '</td>'
+      + '<td style="font-size:12px;">' + esc(j.fornecedor || '—') + custoJogoHtml(j) + '</td>'
       + '<td>' + foto + '</td>'
       + '<td style="font-size:12px;">' + esc(j.obs || '—') + '</td>'
       + '<td><div class="table-actions">'
@@ -933,7 +944,7 @@ function tabelaUsados() {
         return '<tr><td>' + c.icon + ' ' + esc(c.label) + '</td><td>' + cd.icon + ' ' + cd.label + '</td>'
           + '<td class="num">' + (j.quantidade || 0) + '</td>'
           + '<td class="num">' + (pesoDoJogo(j) > 0 ? num(pesoDoJogo(j), 2) : '—') + '</td>'
-          + '<td style="font-size:12px;">' + esc(j.fornecedor || '—') + '</td>'
+          + '<td style="font-size:12px;">' + esc(j.fornecedor || '—') + custoJogoHtml(j) + '</td>'
           + '<td style="font-size:12px;">' + dataBR(j.data_entrada) + '</td>'
           + '<td style="font-size:12px;">' + (j.usado_em ? new Date(j.usado_em).toLocaleDateString('pt-BR') : '—') + '</td>'
           + '<td><div class="table-actions">'
@@ -962,6 +973,11 @@ function abrirModalEstoque(id) {
     el('e-data').value = j.data_entrada || '';
     el('e-forn').value = j.fornecedor || '';
     el('e-obs').value = j.obs || '';
+    el('e-nf').value = j.nota_fiscal || '';
+    el('e-valor').value = j.valor_total != null ? j.valor_total : '';
+    _nfItemEstoque = j.nf_entrada_item_id || null;
+    carregarNFsDesgaste();
+    estoquePintarPorPeca();
     el('modal-estoque').classList.remove('hidden');
     // a foto não vem na listagem: busca com o modal já aberto
     if (j.tem_foto) {
@@ -973,9 +989,59 @@ function abrirModalEstoque(id) {
   }
   el('me-title').textContent = 'Novo jogo em estoque';
   el('e-cond').value = 'novo';
-  ['e-qtd', 'e-peso', 'e-forn', 'e-obs'].forEach(x => el(x).value = '');
+  ['e-qtd', 'e-peso', 'e-forn', 'e-obs', 'e-nf', 'e-valor'].forEach(x => el(x).value = '');
+  _nfItemEstoque = null;
+  carregarNFsDesgaste(); estoquePintarPorPeca();
   el('e-data').value = new Date().toISOString().split('T')[0];
   el('modal-estoque').classList.remove('hidden');
+}
+
+/* ---- custo do jogo (09/12): NF + valor → custo real do desgaste na precificação ---- */
+let _nfItemEstoque = null, _nfsDesgaste = null;
+const _PECA_CUSTO = { martelo: 'martelo', eixo: 'eixos', grelha: 'grelha', gaveta: 'gaveta' };
+function custoJogoHtml(j) {
+  const v = Number(j.valor_total) || 0, q = Number(j.quantidade) || 0;
+  if (!(v > 0) && !j.nota_fiscal) return '';
+  return '<div style="font-size:10.5px;color:#166534;margin-top:2px;">'
+    + (j.nota_fiscal ? '🧾 NF ' + esc(j.nota_fiscal) : '')
+    + (v > 0 ? (j.nota_fiscal ? ' · ' : '') + 'R$ ' + num(v, 2) + (q > 0 ? ' (R$ ' + num(v / q, 2) + '/peça)' : '') : '')
+    + '</div>';
+}
+function estoquePintarPorPeca() {
+  const v = parseFloat(el('e-valor').value), q = parseInt(el('e-qtd').value, 10);
+  el('e-valor-peca').textContent = (v > 0 && q > 0) ? 'R$ ' + num(v / q, 2) : '—';
+  el('e-valor-req').style.display = el('e-cond').value === 'novo' ? '' : 'none';
+}
+async function carregarNFsDesgaste() {
+  if (_nfsDesgaste === null) {
+    try {
+      const desde = new Date(Date.now() - 180 * 864e5).toISOString().slice(0, 10);
+      const { data, error } = await _supabase.from('vw_entradas_nf')
+        .select('id,nf_numero,fornecedor_nome,data,nome,qtd,unidade,valor_unit,valor,custo_item')
+        .in('custo_item', ['martelo', 'eixos', 'grelha', 'gaveta']).gte('data', desde).order('data', { ascending: false }).limit(200);
+      if (error) throw error;
+      _nfsDesgaste = data || [];
+    } catch (e) { _nfsDesgaste = []; }
+  }
+  const alvo = _PECA_CUSTO[el('e-peca').value] || '';
+  const lista = _nfsDesgaste.filter(n => !alvo || n.custo_item === alvo);
+  el('e-nf-item').innerHTML = (lista.length ? '<option value="">— digitar manualmente —</option>' : '<option value="">— nenhuma nota desta peça nos últimos 6 meses (digite) —</option>')
+    + lista.map(n => '<option value="' + n.id + '">NF ' + esc(n.nf_numero || '') + ' · ' + dataBR(String(n.data || '').slice(0, 10)) + ' · ' + esc(n.fornecedor_nome || '') + ' · ' + esc(n.nome || '') + ' · ' + num(Number(n.qtd) || 0, 0) + ' ' + esc(n.unidade || '') + ' × R$ ' + num(Number(n.valor_unit) || 0, 2) + '</option>').join('');
+  el('e-nf-item').value = (_nfItemEstoque && lista.some(n => n.id === _nfItemEstoque)) ? _nfItemEstoque : '';
+}
+function estoqueEscolherNF() {
+  const id = el('e-nf-item').value;
+  _nfItemEstoque = id || null;
+  const n = (_nfsDesgaste || []).find(x => x.id === id);
+  if (!n) return;
+  el('e-nf').value = n.nf_numero || '';
+  if (!el('e-forn').value.trim()) el('e-forn').value = n.fornecedor_nome || '';
+  const qn = Number(n.qtd) || 0, q = parseInt(el('e-qtd').value, 10);
+  // valor da nota já com frete/desconto rateados ÷ qtd da nota × peças do jogo
+  const unit = qn > 0 ? (Number(n.valor) || 0) / qn : (Number(n.valor_unit) || 0);
+  if (q > 0) el('e-valor').value = +(unit * q).toFixed(2);
+  else if (qn > 0) { el('e-qtd').value = Math.round(qn); el('e-valor').value = +(Number(n.valor) || 0).toFixed(2); }
+  estoquePintarPorPeca();
 }
 
 async function buscarFotoEstoque(id) {
@@ -994,6 +1060,9 @@ async function salvarEstoque() {
   const peso = el('e-peso').value === '' ? null : parseFloat(el('e-peso').value);
   if (!(qtd > 0)) return erro('Informe a <strong>quantidade de peças</strong> do jogo.');
   if (peso != null && !(peso > 0)) return erro('O peso do jogo tem que ser maior que zero.');
+  const valor = el('e-valor').value === '' ? null : parseFloat(el('e-valor').value);
+  if (valor != null && !(valor >= 0)) return erro('Valor do jogo inválido.');
+  if (el('e-cond').value === 'novo' && !(valor > 0)) return erro('Jogo <strong>novo</strong>: informe o <strong>valor do jogo (R$)</strong> — ou puxe da nota. É ele que vira o custo da peça na precificação.');
 
   const dados = {
     peca: el('e-peca').value, condicao: el('e-cond').value,
@@ -1001,6 +1070,7 @@ async function salvarEstoque() {
     fornecedor: el('e-forn').value.trim() || null,
     obs: el('e-obs').value.trim() || null,
     data_entrada: el('e-data').value || new Date().toISOString().split('T')[0],
+    valor_total: valor, nota_fiscal: el('e-nf').value.trim() || null, nf_entrada_item_id: _nfItemEstoque || null,
     foto: _fotoEstoque, foto_thumb: _fotoEstoqueThumb,
   };
   for (const c of ['foto','foto_thumb']) { // fotos novas → Storage
@@ -1033,6 +1103,11 @@ async function gravarEstoque(dados) {
   try {
     await tentar(dados);
   } catch (e1) {
+    if (/valor_total|nota_fiscal|nf_entrada/i.test(e1.message || '')) {
+      await tentar(sem(dados, ['valor_total', 'nota_fiscal', 'nf_entrada_item_id']));
+      toast('Jogo salvo SEM o valor: rode o sql/migrations/211_desgaste_custo.sql.', 'warning');
+      return;
+    }
     if (/foto/i.test(e1.message || '')) {
       try {
         await tentar(sem(dados, ['foto', 'foto_thumb']));
