@@ -11,8 +11,8 @@
    • A primeira vez em cada PC alguém toca em "🔌 Conectar balança" e escolhe a porta COM;
      depois o navegador lembra e conecta sozinho.
    • Ao lado dos campos de peso aparece o peso ao vivo + "⚖️ Usar peso da balança".
-     Digitar o peso: só Supervisor/Admin (SGR, SADM, ADM). Para o porteiro o campo fica travado —
-     vale só o peso que veio da balança pelo cabo (nov/2026).
+     Digitar o peso: Supervisor/Admin (SGR, SADM, ADM) e porteiros (PRT, PRE) — desde 05/12/2026 o porteiro
+     pode digitar tara/bruto quando o indicador não manda o sinal (antes era só pelo cabo).
    ═══════════════════════════════════════════════════════════════════ */
 (function(){
   const TEM=('serial' in navigator)&&!!window.BroadcastChannel;
@@ -86,7 +86,8 @@
   }
 
   /* quem pode digitar o peso na mão (balança fora do ar): só supervisor/admin */
-  const LIBERA=['SGR','SADM','ADM'];
+  // (05/12) porteiros (PRT, PRE) também digitam tara/bruto — não dependem só do sinal do indicador
+  const LIBERA=['SGR','SADM','ADM','PRT','PRE'];
   function podeDigitar(){try{const u=typeof getUser==='function'?getUser():null;return !!u&&LIBERA.includes(u.perfil);}catch(e){return false;}}
 
   /* precisa de um toque do usuário (o navegador pede para escolher a porta COM) */
