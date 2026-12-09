@@ -3159,6 +3159,14 @@ async function carregarRealizado(forcar) {
     ]);
     const err = [prod, mov, insu, desg, padr, abast, entr].map((x) => x && x.error).filter(Boolean);
     if (err.length) throw new Error(err.map((e) => e.message).join(' · '));
+    /* (09/12) Base de lotes FIFO (migrations 205/206): custo realizado por lote.
+       Opcional — se a view ainda não existir, segue sem ela. */
+    try {
+      const lotes = await selectTodos(_supabase.from('vw_custo_realizado')
+        .select('id,data,modulo,item_chave,item_nome,unidade,qtd,linha,custo_item,origem_tabela,origem_id,obs,lote_id,lote_tipo,lote_data,custo_unit,custo_status,custo_fonte,fornecedor,documento,valor')
+        .gte('data', per.ini).lte('data', per.fim));
+      r.custoLotes = lotes && !lotes.error ? (lotes.data || []) : [];
+    } catch (e) { r.custoLotes = []; }
     r.ops = prod.data || [];
     const nomeInsumo = {}; (insu.data || []).forEach((i) => { nomeInsumo[i.id] = i; });
     const linhaDaOp = {}; r.ops.forEach((o) => { if (o.op_numero) linhaDaOp[o.op_numero] = o.linha; });
@@ -3369,6 +3377,31 @@ function _realCompartDoItem(item, real, rPlan, prodReal) {
     Object.entries(porLinha).forEach(([ln, o]) => { obsPorLinha[ln] = `${fmtNum(o.qtd, 2)} toneladas produzidas nesta linha × ${fmtBRL(rsTon)}/tonelada do plano`; });
     return { porLinha, total: { qtd: tonTotalReal, valor: tonTotalReal * rsTon }, origem: REAL_ORIGEM.AUTO,
              obs: `${fmtNum(tonTotalReal, 2)} toneladas × ${fmtBRL(rsTon)}/tonelada`, obsPorLinha, unidade: 'ton' };
+  }
+
+  /* Item com FIFO ligado (lenha desde 01/12): o realizado vem da base de lotes —
+     cada m³ com o custo do lote de onde saiu (saldo inicial, recebimento provisório
+     ou fechamento definitivo). */
+  const doFifo = (real.custoLotes || []).filter((c) => c.custo_item === item.id);
+  if (doFifo.length) {
+    const porLinha = {}; let q = 0, v = 0, nProv = 0, vProv = 0;
+    const porLote = {};
+    doFifo.forEach((c) => {
+      const ln = c.linha || '(sem linha)', qq = Number(c.qtd) || 0, vv = Number(c.valor) || 0;
+      porLinha[ln] = porLinha[ln] || { qtd: 0, valor: 0 };
+      porLinha[ln].qtd += qq; porLinha[ln].valor += vv; q += qq; v += vv;
+      if (c.custo_status !== 'definitivo') { nProv++; vProv += vv; }
+      const k = c.lote_id;
+      const pl = porLote[k] = porLote[k] || { qtd: 0, valor: 0, cu: Number(c.custo_unit) || 0, st: c.custo_status, fonte: c.custo_fonte, tipo: c.lote_tipo, data: c.lote_data, forn: c.fornecedor };
+      pl.qtd += qq; pl.valor += vv;
+    });
+    const un0 = doFifo[0].unidade || item.unidade || '';
+    const lotesTxt = Object.values(porLote).sort((a, b) => String(a.data).localeCompare(String(b.data)))
+      .map((l) => `${fmtNum(l.qtd, 2)} ${un0} × ${fmtBRL(l.cu)} (${l.tipo === 'saldo_inicial' ? 'saldo inicial' : l.tipo === 'sem_lote' ? 'SEM LOTE' : 'lote ' + _fmtDataCurta(String(l.data)) + (l.forn ? ' ' + l.forn : '')}${l.st === 'definitivo' ? ' 🟢' : ' 🟡'})`).join(' + ');
+    const obsPorLinha = {};
+    Object.entries(porLinha).forEach(([ln, o]) => { obsPorLinha[ln] = `FIFO por lote · ${fmtNum(o.qtd, 2)} ${un0} desta linha = ${fmtBRL(o.valor)}`; });
+    return { porLinha, total: { qtd: q, valor: v }, origem: REAL_ORIGEM.AUTO, unidade: un0, obsPorLinha,
+             obs: `FIFO por lote: ${lotesTxt}${nProv ? ` · 🟡 ${fmtBRL(vProv)} ainda provisório (sem fechamento)` : ' · todo definitivo'}` };
   }
 
   if (cfg.fonte === 'consumo') {                         // lenha, stretch
