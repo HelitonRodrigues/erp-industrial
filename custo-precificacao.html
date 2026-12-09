@@ -4148,7 +4148,7 @@ function renderPlanRealizado(r) {
   const planD = det.diretos.reduce((a, x) => a + x.plan, 0);
   const planC = det.compart.reduce((a, x) => a + x.plan, 0);
 
-  return cab + kpis + graf + tabProd
+  return cab + kpis + graf + tabProd + renderCapacidadeRealizada(escopo)
     + `<div style="margin-top:14px;">${_realExplicaAjustado([...det.diretos, ...det.compart])}</div>`
     + _realTabelaInsumos('🧾 Insumos diretos', 'Realizado vem das baixas de insumos.html: por OP e acertos/perdas da planilha diária.', det.diretos, escopo, planD, cu.diretos)
     + _realTabelaInsumos('🔗 Insumos compartilhados', 'Cada um tem sua própria origem; onde não existe fonte no sistema, o realizado assume o planejado e a linha fica marcada.', det.compart, escopo, planC, cu.compart)
@@ -4322,71 +4322,57 @@ function _listaDiasHE(x) {
       <td class="cp-num">${_fmtH(d.ht)}</td><td class="cp-num">${_fmtH(d.hp)}</td><td class="cp-num">${_fmtH(d.apont)}</td>
       <td class="cp-num" style="color:var(--danger);font-weight:700;">+${_fmtH(d.he)}</td></tr>`).join('')}</tbody></table></details>`;
 }
-// Bloco "Realizado" dentro do cartão do turno (aba Capacidade)
-function renderRealSecao(bloco, secao, h) {
-  const real = state._real;
-  if (!real) return `<div class="cp-muted" style="font-size:11px;margin:-4px 0 8px;">⏳ Realizado do mês carregando…</div>`;
-  if (real.erro) return '';
-  const cap = _realCapacidade() || {};
-  const x = cap[(bloco.linhaNome || '(sem nome)') + '|' + (secao.turnoNome || '')];
-  if (!x) return `<div class="cp-muted" style="font-size:11px;margin:-4px 0 8px;">📋 Realizado: nenhuma OP apontada neste turno no mês.</div>`;
-  const eficPlan = (Number(secao.eficiencia) || 0) / 100;
-  const corEfic = x.efic == null ? '#64748b' : (x.efic + 1e-9 >= eficPlan ? 'var(--success)' : 'var(--danger)');
-  return `<div style="font-size:10px;font-weight:800;color:#64748b;text-transform:uppercase;margin:2px 0 -6px;">📋 Realizado no mês <span style="font-weight:500;text-transform:none;">— OPs apontadas em ${x.nDias} dia(s)</span></div>
-  <div class="cp-resumo-secao">
-    <div><strong>${x.nDias}</strong><span>Dias</span></div>
-    <div title="Jornada do cadastro de turnos (menos refeição) × dias com produção"><strong>${_fmtH(x.jornada)}</strong><span>Jornada</span></div>
-    <div title="Horas trabalhadas apontadas (incluem paradas produtivas)"><strong>${_fmtH(x.ht)}</strong><span>H.T</span></div>
-    <div title="Horas paradas apontadas"><strong>${_fmtH(x.hp)}</strong><span>H.P</span></div>
-    <div title="H.T ÷ (H.T + H.P). Plano: ${fmtPct(eficPlan, 0)}"><strong style="color:${corEfic};">${x.efic == null ? '—' : fmtPct(x.efic, 1)}</strong><span>Efic. real</span></div>
-    <div title="Horas apontadas além da jornada do dia"${x.he > 0.009 ? ' style="background:#fee2e2;"' : ''}><strong style="color:${x.he > 0.009 ? 'var(--danger)' : 'var(--primary)'};">${x.he > 0.009 ? '+' : ''}${_fmtH(x.he)}</strong><span>H. extra</span></div>
-  </div>
-  ${_listaDiasHE(x)}`;
-}
-// Card no topo da aba Capacidade: todas as linhas × turnos que apontaram OP no mês
-function renderCapacidadeRealizada() {
+// Seção da aba Planejado × Realizado: linhas × turnos que apontaram OP no mês (respeita a linha escolhida)
+function renderCapacidadeRealizada(escopo) {
   const real = state._real;
   if (!real) return `<div class="card" style="margin-bottom:16px;"><h3 class="cp-h3">📋 Capacidade realizada</h3><p class="cp-ajuda">⏳ Buscando as OPs do mês…</p></div>`;
   if (real.erro) return `<div class="card" style="margin-bottom:16px;"><h3 class="cp-h3">📋 Capacidade realizada</h3>${alertBox('critico', 'Erro ao buscar o realizado: ' + esc(real.erro))}</div>`;
   const cap = _realCapacidade() || {};
-  const lista = Object.values(cap).sort((a, b) => a.linha.localeCompare(b.linha) || a.turno.localeCompare(b.turno));
+  const lista = Object.values(cap).filter((x) => !escopo || escopo === '__TOTAL__' || x.linha === escopo)
+    .sort((a, b) => a.linha.localeCompare(b.linha) || a.turno.localeCompare(b.turno));
   if (!lista.length) return `<div class="card" style="margin-bottom:16px;"><h3 class="cp-h3">📋 Capacidade realizada</h3><p class="cp-ajuda">Nenhuma OP apontada em ${String(state.mes).padStart(2, '0')}/${state.ano}.</p></div>`;
   // eficiência planejada de cada linha × turno (se o turno estiver no plano)
-  const eficPlan = {};
-  (state.blocos || []).forEach((b) => (b.secoes || []).forEach((sc) => { eficPlan[(b.linhaNome || '') + '|' + sc.turnoNome] = (Number(sc.eficiencia) || 0) / 100; }));
+  const eficPlan = {}, hePlanDia = {};
+  (state.blocos || []).forEach((b) => (b.secoes || []).forEach((sc) => {
+    const k = (b.linhaNome || '') + '|' + sc.turnoNome;
+    eficPlan[k] = (Number(sc.eficiencia) || 0) / 100;
+    hePlanDia[k] = Number(sc.extras) || 0;
+  }));
+  lista.forEach((x) => { const k = x.linha + '|' + x.turno; x.noPlano = k in eficPlan; x.hePlan = (hePlanDia[k] || 0) * x.nDias; });
   const linhaTab = (x, total) => {
     const ep = eficPlan[x.linha + '|' + x.turno];
     const corE = x.efic == null || ep == null ? 'inherit' : (x.efic + 1e-9 >= ep ? 'var(--success)' : 'var(--danger)');
     return `<tr${total ? ' style="font-weight:800;background:#f8fafc;"' : ''}>
-      <td>${total ? 'Total ' + esc(x.linha) : esc(x.turno)}${x.semCadastro && !total ? ' <span class="badge badge-warning" style="font-size:9px;" title="Turno da OP não existe no cadastro de turnos: sem jornada para comparar">sem cadastro</span>' : ''}</td>
+      <td>${total ? 'Total ' + esc(x.linha) : esc(x.turno)}${x.semCadastro && !total ? ' <span class="badge badge-warning" style="font-size:9px;" title="Turno da OP não existe no cadastro de turnos: sem jornada para comparar">sem cadastro</span>' : ''}${!total && !x.semCadastro && !x.noPlano ? ' <span class="badge badge-warning" style="font-size:9px;" title="Este turno rodou nesta linha mas não está no planejamento">fora do plano</span>' : ''}</td>
       <td class="cp-num">${x.nDias}</td><td class="cp-num">${_fmtH(x.jornada)}</td>
       <td class="cp-num">${_fmtH(x.ht)}</td><td class="cp-num">${_fmtH(x.hp)}</td><td class="cp-num">${_fmtH(x.apont)}</td>
       <td class="cp-num" style="color:${corE};">${x.efic == null ? '—' : fmtPct(x.efic, 1)}${ep != null && !total ? `<div class="cp-muted" style="font-size:10px;">plano ${fmtPct(ep, 0)}</div>` : ''}</td>
       <td class="cp-num">${x.ocup == null ? '—' : fmtPct(x.ocup, 1)}</td>
-      <td class="cp-num" style="${x.he > 0.009 ? 'color:var(--danger);font-weight:800;' : ''}">${x.he > 0.009 ? '+' + _fmtH(x.he) : '—'}${x.he > 0.009 && !total ? `<div class="cp-muted" style="font-size:10px;font-weight:500;">${x.diasHE.length} dia(s)</div>` : ''}</td>
+      <td class="cp-num">${x.hePlan > 0.009 ? _fmtH(x.hePlan) : '—'}</td>
+      <td class="cp-num" style="${x.he > x.hePlan + 0.009 ? 'color:var(--danger);font-weight:800;' : ''}">${x.he > 0.009 ? '+' + _fmtH(x.he) : '—'}${x.he > 0.009 && !total ? `<div class="cp-muted" style="font-size:10px;font-weight:500;">${x.diasHE.length} dia(s)</div>` : ''}</td>
       <td class="cp-num">${x.ociosa > 0.009 ? _fmtH(x.ociosa) : '—'}</td>
-    </tr>${!total && x.diasHE.length ? `<tr><td colspan="10" style="padding-top:0;">${_listaDiasHE(x)}</td></tr>` : ''}`;
+    </tr>${!total && x.diasHE.length ? `<tr><td colspan="11" style="padding-top:0;">${_listaDiasHE(x)}</td></tr>` : ''}`;
   };
   const porLinha = {};
   lista.forEach((x) => { (porLinha[x.linha] = porLinha[x.linha] || []).push(x); });
   const soma = (arr, nome) => {
-    const t = { linha: nome, turno: '', nDias: 0, jornada: 0, ht: 0, hp: 0, apont: 0, he: 0, ociosa: 0, diasHE: [] };
+    const t = { linha: nome, turno: '', nDias: 0, jornada: 0, ht: 0, hp: 0, apont: 0, he: 0, hePlan: 0, ociosa: 0, diasHE: [] };
     t.apontJ = 0;
-    arr.forEach((x) => { ['nDias', 'jornada', 'ht', 'hp', 'apont', 'apontJ', 'he', 'ociosa'].forEach((c) => { t[c] += x[c]; }); });
+    arr.forEach((x) => { ['nDias', 'jornada', 'ht', 'hp', 'apont', 'apontJ', 'he', 'hePlan', 'ociosa'].forEach((c) => { t[c] += x[c]; }); });
     t.efic = t.apont > 0 ? t.ht / t.apont : null; t.ocup = t.jornada > 0 ? t.apontJ / t.jornada : null;
     return t;
   };
-  const corpo = Object.entries(porLinha).map(([ln, arr]) => `<tr><td colspan="10" style="background:#eef2f6;font-weight:800;color:var(--primary);">🏭 ${esc(ln)}</td></tr>`
+  const corpo = Object.entries(porLinha).map(([ln, arr]) => `<tr><td colspan="11" style="background:#eef2f6;font-weight:800;color:var(--primary);">🏭 ${esc(ln)}</td></tr>`
     + arr.map((x) => linhaTab(x, false)).join('') + (arr.length > 1 ? linhaTab(soma(arr, ln), true) : '')).join('');
   const tot = soma(lista, 'da fábrica');
-  return `<div class="card" style="margin-bottom:16px;">
-    <h3 class="cp-h3">📋 Capacidade realizada <span class="cp-muted">— ${String(state.mes).padStart(2, '0')}/${state.ano}, das OPs apontadas</span></h3>
+  return `<div class="card" style="margin-top:14px;">
+    <h3 class="cp-h3">⏱️ Capacidade — programado × realizado <span class="cp-muted">— horas por linha e turno, das OPs apontadas</span></h3>
     <p class="cp-ajuda"><strong>Jornada</strong> = horário do turno no cadastro (menos refeição) × dias com produção. <strong>Apontado</strong> = H.T + H.P das OPs.
       <strong>Hora extra</strong> = o que passou da jornada no dia (dia sem expediente no cadastro conta inteiro). <strong>Ociosa</strong> = jornada que ficou sem apontamento.
-      <strong>Efic. real</strong> = H.T ÷ Apontado, comparada com o ⚡ Eficiência do plano.</p>
+      <strong>Efic. real</strong> = H.T ÷ Apontado, comparada com o ⚡ Eficiência do plano. <strong>H. extra prog.</strong> = ⏰ H.Extra/dia do plano × dias com produção.</p>
     <div class="table-wrap"><table>
-      <thead><tr><th>Turno</th><th class="cp-num">Dias</th><th class="cp-num">Jornada</th><th class="cp-num">H.T</th><th class="cp-num">H.P</th><th class="cp-num">Apontado</th><th class="cp-num">Efic. real</th><th class="cp-num">Ocupação</th><th class="cp-num">Hora extra</th><th class="cp-num">Ociosa</th></tr></thead>
-      <tbody>${corpo}${linhaTab(tot, true)}</tbody>
+      <thead><tr><th>Turno</th><th class="cp-num">Dias</th><th class="cp-num">Jornada</th><th class="cp-num">H.T</th><th class="cp-num">H.P</th><th class="cp-num">Apontado</th><th class="cp-num">Efic. real</th><th class="cp-num">Ocupação</th><th class="cp-num" title="⏰ H.Extra/dia do plano × dias com produção">H. extra prog.</th><th class="cp-num">H. extra real</th><th class="cp-num">Ociosa</th></tr></thead>
+      <tbody>${corpo}${Object.keys(porLinha).length > 1 ? linhaTab(tot, true) : ''}</tbody>
     </table></div>
   </div>`;
 }
@@ -4912,7 +4898,6 @@ function renderSecao(bloco, secao) {
       ${paradasHtml}
     </div>
     ${renderResumoSecao(h)}
-    ${renderRealSecao(bloco, secao, h)}
     <div class="cp-produtos">
       <label class="form-label" style="font-size:12px;">📦 Produtos desta linha/turno</label>
       <div class="cp-produtos-grid">
@@ -5081,7 +5066,7 @@ function renderConfig(r) {
   }
   const blocosHtml = state.blocos.map((b) => renderBloco(b, r)).join('');
   // (17/11) saiu o "Programado no mês — por linha" (renderTotaisLinhas)
-  return renderCapacidadeRealizada() + renderCalendario() + renderPessoasPlano(r) + lenhaFiltroCard + `
+  return renderCalendario() + renderPessoasPlano(r) + lenhaFiltroCard + `
   <div class="cp-plano-secao">
     <div class="cp-plano-secao-cab">
       <h3 class="cp-h3" style="margin:0;">🏭 Linhas, turnos e produtos deste plano</h3>
@@ -8931,7 +8916,7 @@ function showTab(tab) {
     if (btn) btn.classList.toggle('active', t === tab);
   });
   // o Resumo também mostra realizado: busca do banco na primeira visita
-  if (tab === 'real' || tab === 'resumo' || tab === 'config') carregarRealizado();
+  if (tab === 'real' || tab === 'resumo') carregarRealizado();
   render();
 }
 function renderConteudo(r) {
