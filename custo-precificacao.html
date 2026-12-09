@@ -3168,6 +3168,15 @@ async function carregarRealizado(forcar) {
         .gte('data', per.ini).lte('data', per.fim));
       r.custoLotes = lotes && !lotes.error ? (lotes.data || []) : [];
     } catch (e) { r.custoLotes = []; }
+    /* (09/12) Itens de nota fiscal APLICADOS DIRETO (migration 207 / Entrada por NF em
+       solicitacoes.html): o custo entra na data da nota, no item do plano da natureza
+       e na linha do centro de custo. Opcional — sem a view, segue sem. */
+    try {
+      const nfs = await selectTodos(_supabase.from('vw_custo_nf')
+        .select('id,nf_id,nf_numero,fornecedor_nome,data,item_id,nome,unidade,qtd,valor_unit,valor,natureza_nome,centro_custo_nome,linha,custo_item,pedidos')
+        .gte('data', per.ini).lte('data', per.fim));
+      r.custoNF = nfs && !nfs.error ? (nfs.data || []) : [];
+    } catch (e) { r.custoNF = []; }
     r.ops = prod.data || [];
     const nomeInsumo = {}; (insu.data || []).forEach((i) => { nomeInsumo[i.id] = i; });
     const linhaDaOp = {}; r.ops.forEach((o) => { if (o.op_numero) linhaDaOp[o.op_numero] = o.linha; });
@@ -3381,7 +3390,7 @@ function _realCompartDoItem(item, real, rPlan, prodReal) {
     tonPorLinhaReal[ln] = t; tonTotalReal += t;
   });
 
-  if (!cfg.fonte) return vazio();
+  if (!cfg.fonte && !(real.custoNF || []).some((c) => c.custo_item === item.id)) return vazio();
 
   if (cfg.fonte === 'tonelagem') {                       // frete
     const rsTon = Number(item.custoPorTonEditado != null ? item.custoPorTonEditado : item.custoPorTon) || 0;
@@ -3416,6 +3425,27 @@ function _realCompartDoItem(item, real, rPlan, prodReal) {
     Object.entries(porLinha).forEach(([ln, o]) => { obsPorLinha[ln] = `FIFO por lote · ${fmtNum(o.qtd, 2)} ${un0} desta linha = ${fmtBRL(o.valor)}`; });
     return { porLinha, total: { qtd: q, valor: v }, origem: REAL_ORIGEM.AUTO, unidade: un0, obsPorLinha, tipoLanc: 'fifo', lancs: doFifo,
              obs: `FIFO por lote: ${lotesTxt}${nProv ? ` · 🟡 ${fmtBRL(vProv)} ainda provisório (sem fechamento)` : ' · todo definitivo'}` };
+  }
+
+  /* Sem fonte própria (manutenção, material de consumo, EPI, energia…): se houver
+     nota fiscal aplicada direto com natureza deste item, ELA é o realizado. Linha vem
+     do centro de custo; nota sem linha (oficina, geral) é rateada pela tonelagem. */
+  const doNF = !cfg.fonte ? (real.custoNF || []).filter((c) => c.custo_item === item.id) : [];
+  if (doNF.length) {
+    const porLinha = {}; let v = 0, semLinha = 0;
+    doNF.forEach((c) => {
+      const vv = Number(c.valor) || 0; v += vv;
+      if (c.linha) { porLinha[c.linha] = porLinha[c.linha] || { qtd: 0, valor: 0 }; porLinha[c.linha].valor += vv; }
+      else semLinha += vv;
+    });
+    if (semLinha && tonTotalReal > 0) Object.entries(tonPorLinhaReal).forEach(([ln, t]) => {
+      porLinha[ln] = porLinha[ln] || { qtd: 0, valor: 0 }; porLinha[ln].valor += semLinha * (t / tonTotalReal);
+    });
+    const nNotas = new Set(doNF.map((c) => c.nf_id)).size;
+    const obsPorLinha = {};
+    Object.entries(porLinha).forEach(([ln, o]) => { obsPorLinha[ln] = `notas fiscais aplicadas direto · ${fmtBRL(o.valor)} nesta linha${semLinha ? ' (inclui a parte rateada por tonelagem)' : ''}`; });
+    return { porLinha, total: { qtd: null, valor: v }, origem: REAL_ORIGEM.AUTO, unidade: 'R$', tipoLanc: 'nf', lancs: doNF, rateio: tonPorLinhaReal, tonTotal: tonTotalReal,
+             obs: `${nNotas} nota(s) fiscal(is), ${doNF.length} item(ns) aplicados direto = ${fmtBRL(v)}${semLinha ? ` · ${fmtBRL(semLinha)} sem linha (oficina/geral) rateado pela tonelagem` : ''}`, obsPorLinha };
   }
 
   if (cfg.fonte === 'consumo') {                         // lenha, stretch
@@ -4810,7 +4840,7 @@ function _capTelaInsumo(nav) {
   const corDesv = Math.abs(desvio) < 0.01 ? '#64748b' : (desvio > 0 ? 'var(--danger)' : 'var(--success)');
   const kp = _capKpis([
     _capKpi('Planejado do mês', fmtBRL(d.plan), planQtd != null ? `${_fmtQ(planQtd, planUn)} ${esc(planUn)}${precoPlano ? ' × ' + fmtBRL(precoPlano) : ''}` : 'em reais'),
-    _capKpi('Plano ajustado', d.planFlex == null ? '—' : fmtBRL(d.planFlex), d.viaFicha ? 'pela ficha técnica' : (d.fator != null ? fmtPct(d.fator, 1) + ' da produção prevista' : (item.classificacao === 'FIXO' ? 'item fixo' : 'sem produção prevista'))),
+    _capKpi('Plano ajustado', d.planFlex == null ? '—' : fmtBRL(d.planFlex), d.viaFicha ? 'pela ficha técnica' : (item.classificacao === 'FIXO' ? 'item fixo: não encolhe com a produção' : (d.fator != null ? fmtPct(d.fator, 1) + ' da produção prevista' : 'sem produção prevista'))),
     _capKpi('Realizado', fmtBRL(d.valor), d.qtd != null ? `${_fmtQ(d.qtd, un)} ${esc(un)}${d.vu ? ' × ' + fmtBRL(d.vu) : ''}` : ''),
     _capKpi('Desvio', (desvio > 0 ? '+' : '') + fmtBRL(desvio), Math.abs(base) > 0.01 ? fmtPct(desvio / Math.abs(base), 1) + ' sobre o ajustado' : '', corDesv),
   ]) + `<div style="margin:-4px 0 8px;font-size:12px;">Origem: ${selo} ${d.proRata ? '<span class="badge badge-gray">rateado pelos dias trabalhados</span>' : ''} · <span class="cp-muted">${esc(item.classe || '')} · ${esc(item.classificacao || '')} · ${ehDireto ? 'insumo direto' : 'compartilhado'}${escopo !== '__TOTAL__' ? ' · linha ' + esc(escopo) : ' · fábrica inteira'}</span></div>`;
@@ -4892,6 +4922,16 @@ function _capTelaInsumo(nav) {
       + `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Dia</th><th>Veículo</th><th>Placa</th><th class="cp-num">Litros</th><th class="cp-num">R$/L</th><th class="cp-num">Valor${fr < 1 ? ' (fatia da linha)' : ''}</th></tr></thead>
       <tbody>${ls.map((c) => `<tr><td>${_fmtDataCurta(c.data)}</td><td>${esc(c.veiculo || '—')}</td><td>${esc(c.placa || '—')}</td><td class="cp-num">${fmtNum(c.litros, 1)}</td><td class="cp-num">${fmtBRL(reg.preco)}</td><td class="cp-num">${fmtBRL(c.litros * reg.preco * fr)}</td></tr>`).join('')}</tbody></table></div>
       <p class="cp-ajuda" style="margin-top:4px;">Preço do litro = média das últimas entradas de diesel com preço (vira FIFO na etapa do diesel).</p>`;
+  } else if (tl === 'nf') {
+    const fr = (ln) => escopo === '__TOTAL__' ? 1 : (ln ? (ln === escopo ? 1 : 0) : (reg.tonTotal > 0 ? (reg.rateio[escopo] || 0) / reg.tonTotal : 0));
+    const ls = (reg.lancs || []).filter((c) => fr(c.linha) > 0).slice().sort((a, b) => String(a.data).localeCompare(String(b.data)));
+    ls.forEach((c) => { porDia[c.data] = (porDia[c.data] || 0) + (Number(c.valor) || 0) * fr(c.linha); });
+    lancHtml += `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Dia</th><th>NF</th><th>Fornecedor</th><th>Item</th><th>Natureza</th><th>Centro de custo</th><th>Linha</th><th class="cp-num">Qtd</th><th class="cp-num">Valor${escopo !== '__TOTAL__' ? ' (desta linha)' : ''}</th></tr></thead>
+      <tbody>${ls.map((c) => `<tr><td>${_fmtDataCurta(c.data)}</td><td><strong>${esc(c.nf_numero || '')}</strong>${c.pedidos ? `<div class="cp-muted" style="font-size:10px;">pedido ${esc(c.pedidos)}</div>` : ''}</td><td>${esc(c.fornecedor_nome || '')}</td><td>${esc(c.nome || '')}</td>
+        <td class="cp-muted" style="font-size:11px;">${esc(c.natureza_nome || '—')}</td><td class="cp-muted" style="font-size:11px;">${esc(c.centro_custo_nome || '—')}</td>
+        <td>${c.linha ? esc(c.linha) : `<span class="cp-muted">rateado${escopo !== '__TOTAL__' ? ' ' + fmtPct(fr(null), 1) : ''}</span>`}</td>
+        <td class="cp-num">${_fmtQ(c.qtd, c.unidade)} <span class="cp-muted">${esc(c.unidade || '')}</span></td><td class="cp-num"><strong>${fmtBRL((Number(c.valor) || 0) * fr(c.linha))}</strong></td></tr>`).join('')}</tbody></table></div>
+      <p class="cp-ajuda" style="margin-top:4px;">Itens lançados na <strong>Entrada por NF</strong> (Solicitações → Recebimentos) como <strong>aplicado direto</strong>, com a natureza deste item. O valor já tem o frete e o desconto da nota rateados. Nota sem linha no centro de custo é dividida pela tonelagem de cada linha.</p>`;
   } else if (tl === 'tonelagem') {
     lancHtml += `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Linha</th><th class="cp-num">Toneladas produzidas</th><th class="cp-num">R$/tonelada do plano</th><th class="cp-num">Valor</th></tr></thead>
       <tbody>${Object.entries(reg.rateio || {}).filter(([ln]) => escopo === '__TOTAL__' || ln === escopo).map(([ln, t]) => `<tr><td>${esc(ln)}</td><td class="cp-num">${fmtNum(t, 2)}</td><td class="cp-num">${fmtBRL(reg.rsTon)}</td><td class="cp-num">${fmtBRL(t * reg.rsTon)}</td></tr>`).join('')}</tbody></table></div>`;
@@ -4907,14 +4947,14 @@ function _capTelaInsumo(nav) {
       return x ? { ln, x } : null;
     }).filter(Boolean);
     if (linhas.length) porLinhaHtml = _capH4('🏭 Por linha', 'clique numa linha para abrir só ela') + `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Linha</th><th class="cp-num">Planejado</th><th class="cp-num">Plano ajustado</th><th class="cp-num">Qtd real</th><th class="cp-num">Realizado</th><th class="cp-num">Desvio</th></tr></thead>
-      <tbody>${linhas.map(({ ln, x }) => { const b = x.planFlex != null ? x.planFlex : x.plan, dv = x.valor - b; return `<tr style="cursor:pointer;" onclick="capIr('insumo','${_capEsc(ln)}','${_capEsc(id)}')"><td><strong class="cp-cap-lnk">${esc(ln)}</strong></td><td class="cp-num">${fmtBRL(x.plan)}</td><td class="cp-num">${x.planFlex == null ? '—' : fmtBRL(x.planFlex)}</td><td class="cp-num">${x.qtd == null ? '—' : _fmtQ(x.qtd, un)}</td><td class="cp-num"><strong>${fmtBRL(x.valor)}</strong></td><td class="cp-num" style="color:${Math.abs(dv) < 0.01 ? '#64748b' : (dv > 0 ? 'var(--danger)' : 'var(--success)')};font-weight:700;">${dv > 0 ? '+' : ''}${fmtBRL(dv)}</td></tr>`; }).join('')}</tbody></table></div>`;
+      <tbody>${linhas.map(({ ln, x }) => { const b = x.planFlex != null ? x.planFlex : x.plan, dv = x.valor - b; return `<tr style="cursor:pointer;" onclick="capIr('insumo','${_capEsc(ln)}','${_capEsc(id)}')"><td><strong class="cp-cap-lnk">${esc(ln)}</strong></td><td class="cp-num">${fmtBRL(x.plan)}</td><td class="cp-num">${x.planFlex == null ? '—' : fmtBRL(x.planFlex)}</td><td class="cp-num">${x.qtd == null || un === 'R$' ? '—' : _fmtQ(x.qtd, un)}</td><td class="cp-num"><strong>${fmtBRL(x.valor)}</strong></td><td class="cp-num" style="color:${Math.abs(dv) < 0.01 ? '#64748b' : (dv > 0 ? 'var(--danger)' : 'var(--success)')};font-weight:700;">${dv > 0 ? '+' : ''}${fmtBRL(dv)}</td></tr>`; }).join('')}</tbody></table></div>`;
   }
   // como foi planejado
   const regra = { pallet: 'produção ÷ sacos por pallet', direta: '1 por unidade produzida', manual: 'quantidade digitada no plano', mp_10: 'sacos × 10 kg ÷ 1000', mp_20: 'sacos × 20 kg ÷ 1000', mp_25: 'sacos × 25 kg ÷ 1000', mp_caulim_total: '25 kg + big bags + granel em toneladas' }[item.formulaQtd] || (item.unidade === 'ton' ? 'R$ por tonelada × tonelagem' : (item.especial ? 'regra própria do item (' + item.especial + ')' : 'valor do mês'));
   const planHtml = `<div class="cp-modal-formula" style="font-size:12px;line-height:1.7;">
     <div><strong>Regra do plano:</strong> ${esc(regra)}${item.produtoBase ? ` · produto ${esc(DESTINOS[item.produtoBase] || item.produtoBase)}` : ''}</div>
     ${planQtd != null ? `<div><strong>Planejado:</strong> ${_fmtQ(planQtd, planUn)} ${esc(planUn)}${precoPlano ? ` × ${fmtBRL(precoPlano)}` : ''} = <strong>${fmtBRL(d.plan)}</strong></div>` : `<div><strong>Planejado:</strong> ${fmtBRL(d.plan)}</div>`}
-    ${d.planFlex != null ? `<div><strong>Plano ajustado:</strong> ${d.viaFicha ? `ficha técnica (insumos.html) aplicada ao que as OPs produziram = ${_fmtQ(qtdFlex, un)} ${esc(un)}` : `${fmtBRL(d.plan)} × ${fmtPct(d.fator, 1)} da produção prevista`} = <strong>${fmtBRL(d.planFlex)}</strong></div>` : (item.classificacao === 'FIXO' ? '<div><strong>Item fixo:</strong> não encolhe com a produção.</div>' : '<div><strong>Plano ajustado:</strong> — o plano não previa produção do produto deste item neste recorte.</div>')}
+    ${d.planFlex != null && item.classificacao !== 'FIXO' ? `<div><strong>Plano ajustado:</strong> ${d.viaFicha ? `ficha técnica (insumos.html) aplicada ao que as OPs produziram = ${_fmtQ(qtdFlex, un)} ${esc(un)}` : `${fmtBRL(d.plan)} × ${fmtPct(d.fator, 1)} da produção prevista`} = <strong>${fmtBRL(d.planFlex)}</strong></div>` : (item.classificacao === 'FIXO' ? '<div><strong>Item fixo:</strong> não encolhe com a produção.</div>' : '<div><strong>Plano ajustado:</strong> — o plano não previa produção do produto deste item neste recorte.</div>')}
     <div><strong>Realizado:</strong> ${esc(reg.obs || '')}</div>
   </div>`;
   return kp + decomp

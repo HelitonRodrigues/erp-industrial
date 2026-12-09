@@ -223,6 +223,7 @@
     <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
       <input type="text" id="rec-busca" class="form-input" style="min-width:200px;flex:1;" placeholder="🔍 Buscar (nº, solicitante)..." oninput="renderRecebimentosSol()">
       <button class="btn btn-secondary btn-sm" onclick="init()" title="Atualizar status">🔄 Atualizar</button>
+      <button class="btn btn-primary btn-sm" style="background:#042D4D;color:#C9FF64;font-weight:800;" onclick="nfAbrir()" title="Lançar uma nota fiscal: distribui cada item entre os pedidos/solicitações em aberto, parcial ou avulso">🧾 Entrada por NF</button>
     </div>
     <div id="rec-wrap" style="overflow-x:auto;background:#fff;border:1.5px solid #e2e8f0;border-radius:12px;"></div>
   </div>
@@ -401,6 +402,12 @@
 </div>
 
 <!-- CONFIRMAÇÃO -->
+<div id="m-nf" class="modal-overlay hidden" onclick="if(event.target===this)closeModal('m-nf')" style="z-index:10095;">
+  <div class="modal modal-lg" style="max-width:1080px;width:96vw;max-height:94vh;overflow-y:auto;">
+    <div class="modal-header"><div class="modal-title">🧾 Entrada por Nota Fiscal</div><button class="modal-close" onclick="closeModal('m-nf')">✕</button></div>
+    <div id="nf-corpo"></div>
+  </div>
+</div>
 <div id="m-receb-sol" class="modal-overlay hidden" onclick="if(event.target===this)closeModal('m-receb-sol')" style="z-index:10090;">
   <div class="modal modal-lg" style="max-width:680px;max-height:92vh;overflow-y:auto;">
     <div class="modal-header"><div class="modal-title" id="rs-tit">📥 Registrar Recebimento</div><button class="modal-close" onclick="closeModal('m-receb-sol')">✕</button></div>
@@ -1417,6 +1424,257 @@ async function salvarRecebimentoSol(){
   }catch(e){toast('Erro ao salvar recebimento: '+(e.message||e),'danger');}
   finally{if(btn){btn.disabled=false;btn.textContent=modo==='editar'?'\ud83d\udcbe Salvar altera\u00e7\u00f5es':'\ud83d\udce5 Confirmar recebimento';}}
 }
+/* ═══ ENTRADA POR NF (etapa 6 do custo) ═══════════════════════════════════════
+   Uma nota → vários pedidos e solicitações, parcial, ou avulsa. Cada item da nota:
+     1) o sistema sugere as linhas em aberto (pedidos com saldo e solicitações
+        aprovadas sem pedido) do MESMO item — fornecedor da nota primeiro, mais
+        antigo primeiro — e já distribui a quantidade;
+     2) o que sobrar é "sem pedido": pede natureza e centro de custo;
+     3) destino: ESTOQUE (custo entra na saída do almoxarifado) ou APLICADO DIRETO
+        (custo entra na data da nota, na linha do centro de custo).
+   Grava nf_entradas / nf_entrada_itens / nf_item_alocacoes (migration 207) e,
+   por pedido, um compras_recebimentos igual ao recebimento de sempre. */
+let _nf=null;
+const _nfUid=()=>'i'+Math.random().toString(36).slice(2,9);
+const _nfBRL=v=>(Number(v)||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+const _nfEsc=v=>String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const _nfCod=t=>{const m=/^\s*(\d{6,})/.exec(String(t||''))||/^\s*([A-Z]{2,}-[A-Z0-9]+)\b/i.exec(String(t||''));return m?m[1]:null;};
+function _nfNatDe(txt){const c=_nfCod(txt);return c?(_naturezas||[]).find(n=>n.codigo===c)||null:null;}
+function _nfCcDe(txt){const c=_nfCod(txt);return c?(_centrosCusto||[]).find(n=>n.codigo===c)||null:null;}
+function nfAbrir(){
+  if(typeof guardAction==='function'&&!guardAction('solicitacoes','edit'))return;
+  _nf={forn:'',numero:'',serie:'',emissao:new Date().toISOString().slice(0,10),entrada:new Date().toISOString().slice(0,10),frete:0,desconto:0,obs:'',itens:[]};
+  nfAddItem();nfRender();
+  document.getElementById('m-nf').classList.remove('hidden');
+}
+function nfAddItem(){_nf.itens.push({uid:_nfUid(),nomeBusca:'',itemId:null,nome:'',un:'',tipo:'',qtd:0,vu:0,destino:'aplicado',aloc:{},natId:'',ccId:''});}
+function nfRemItem(uid){_nf.itens=_nf.itens.filter(x=>x.uid!==uid);if(!_nf.itens.length)nfAddItem();nfRender();}
+function _nfLinhasAbertas(itemId){
+  if(!itemId)return [];
+  const out=[];
+  (_comprasPeds||[]).filter(p=>['emitido','aguardando_entrega','recebido_parcial'].includes(p.status)).forEach(p=>{
+    (p.itens||[]).forEach((i,idx)=>{
+      if(i.insumo_id!==itemId)return;
+      const rest=Math.max(0,(Number(i.qtd)||0)-(Number(i.qtd_recebida)||0));if(rest<=0)return;
+      const sol=(_comprasSols||[]).find(c=>c.id===p.solicitacao_id)||null;
+      const si=sol?(sol.itens||[]).find(x=>x.insumo_id===itemId):null;
+      out.push({key:'p:'+p.id+':'+idx,tipo:'pedido',pedido:p,idx,rest,forn:p.fornecedor||'',sol,si,data:p.data||'',preco:Number(i.preco_unit)||0});
+    });
+  });
+  const comPedido=new Set((_comprasPeds||[]).filter(p=>p.status!=='cancelado').map(p=>p.solicitacao_id).filter(Boolean));
+  (_comprasSols||[]).filter(c=>['aprovada','aguardando_cotacao','em_cotacao'].includes(c.status)&&!comPedido.has(c.id)).forEach(c=>{
+    (c.itens||[]).forEach((i,idx)=>{
+      if(i.insumo_id!==itemId)return;
+      const q=Number(i.quantidade!=null?i.quantidade:i.qtd)||0;if(q<=0)return;
+      out.push({key:'s:'+c.id+':'+idx,tipo:'solicitacao',sol:c,si:i,idx,rest:q,forn:'',data:c.data||'',preco:q?(Number(i.custo_estimado)||0)/q:0});
+    });
+  });
+  const fn=String(_nf.forn||'').toLowerCase().trim();
+  out.sort((a,b)=>((b.forn.toLowerCase()===fn&&fn?1:0)-(a.forn.toLowerCase()===fn&&fn?1:0))||String(a.data).localeCompare(String(b.data)));
+  return out;
+}
+// distribui a quantidade da nota nas linhas abertas (fornecedor da nota e mais antigo primeiro)
+function _nfAutoAlocar(it){
+  it.aloc={};let rest=Number(it.qtd)||0;
+  _nfLinhasAbertas(it.itemId).forEach(l=>{const q=Math.min(rest,l.rest);if(q>0){it.aloc[l.key]=q;rest-=q;}});
+}
+function _nfSobra(it){return Math.max(0,(Number(it.qtd)||0)-Object.values(it.aloc||{}).reduce((a,q)=>a+(Number(q)||0),0));}
+function nfSetItem(uid,campo,valor){
+  const it=_nf.itens.find(x=>x.uid===uid);if(!it)return;
+  if(campo==='nome'){
+    it.nomeBusca=valor;
+    const achou=(_itens||[]).find(x=>(x.nome||'').toLowerCase()===String(valor).toLowerCase().trim());
+    it.itemId=achou?achou.id:null;it.nome=achou?achou.nome:valor;it.un=achou?(achou.unidade||'un'):'';it.tipo=achou?(achou._epi?'epi':achou._insumo?'insumo':'almox'):'';
+    // estoque quando o item tem estoque mínimo (ou é EPI); senão é aplicado direto
+    it.destino=achou&&(achou._epi||Number(achou.estoque_minimo)>0)?'estoque':'aplicado';
+    if(achou&&!it.vu)it.vu=Number(achou.custo_unitario)||0;
+    _nfAutoAlocar(it);
+    const l0=_nfLinhasAbertas(it.itemId)[0];if(l0&&l0.preco&&!Number(it.vu))it.vu=l0.preco;
+    nfRender();return;
+  }
+  if(campo==='qtd'){it.qtd=parseFloat(valor)||0;_nfAutoAlocar(it);nfRender();return;}
+  if(campo==='vu'){it.vu=parseFloat(valor)||0;nfRenderTotais();return;}
+  it[campo]=valor;nfRender();
+}
+function nfSetAloc(uid,key,valor){const it=_nf.itens.find(x=>x.uid===uid);if(!it)return;it.aloc[key]=Math.max(0,parseFloat(valor)||0);nfRender();}
+function nfSetCab(campo,valor){_nf[campo]=['frete','desconto'].includes(campo)?(parseFloat(valor)||0):valor;if(campo==='forn'){_nf.itens.forEach(_nfAutoAlocar);nfRender();}else nfRenderTotais();}
+function _nfTotais(){
+  const prod=_nf.itens.reduce((a,it)=>a+(Number(it.qtd)||0)*(Number(it.vu)||0),0);
+  const final=prod-(Number(_nf.desconto)||0)+(Number(_nf.frete)||0);
+  return {prod,final,fator:prod>0?final/prod:1};
+}
+function nfRenderTotais(){
+  const t=_nfTotais();
+  const el=document.getElementById('nf-totais');
+  if(el)el.innerHTML=`Produtos <strong>${_nfBRL(t.prod)}</strong> − desconto ${_nfBRL(_nf.desconto)} + frete ${_nfBRL(_nf.frete)} = <span style="font-size:16px;font-weight:900;color:#15803d;">${_nfBRL(t.final)}</span>${Math.abs(t.fator-1)>1e-6?` <span style="color:#64748b;font-size:11px;">(frete/desconto rateado nos itens: × ${t.fator.toFixed(4)})</span>`:''}`;
+  _nf.itens.forEach(it=>{const v=document.getElementById('nf-vt-'+it.uid);if(v)v.textContent=_nfBRL((Number(it.qtd)||0)*(Number(it.vu)||0));});
+}
+function _nfOptsNat(sel){return '<option value="">Natureza de custo…</option>'+(_naturezas||[]).slice().sort((a,b)=>String(a.codigo).localeCompare(String(b.codigo))).map(n=>`<option value="${n.id}" ${n.id===sel?'selected':''}>${_nfEsc(n.codigo)} - ${_nfEsc(n.nome)}</option>`).join('');}
+function _nfOptsCc(sel){return '<option value="">Centro de custo…</option>'+(_centrosCusto||[]).slice().sort((a,b)=>String(a.codigo).localeCompare(String(b.codigo))).map(n=>`<option value="${n.id}" ${n.id===sel?'selected':''}>${_nfEsc(n.codigo)} - ${_nfEsc(n.nome)}</option>`).join('');}
+function nfRender(){
+  const el=document.getElementById('nf-corpo');if(!el||!_nf)return;
+  const dl=`<datalist id="nf-forn-lista">${(_fornecedores||[]).map(f=>`<option value="${_nfEsc(f.nome)}">`).join('')}</datalist>
+    <datalist id="nf-item-lista">${(_itens||[]).filter(i=>i.status!=='inativo').map(i=>`<option value="${_nfEsc(i.nome)}">`).join('')}</datalist>`;
+  const cab=`<div style="display:grid;grid-template-columns:2fr 1fr .6fr 1fr 1fr;gap:10px;margin-bottom:10px;">
+      <div class="form-group"><label class="form-label">Fornecedor da nota <span class="req">*</span></label><input class="form-input" list="nf-forn-lista" value="${_nfEsc(_nf.forn)}" onchange="nfSetCab('forn',this.value)" placeholder="Digite ou escolha"></div>
+      <div class="form-group"><label class="form-label">Nº da NF <span class="req">*</span></label><input class="form-input" value="${_nfEsc(_nf.numero)}" onchange="nfSetCab('numero',this.value)"></div>
+      <div class="form-group"><label class="form-label">Série</label><input class="form-input" value="${_nfEsc(_nf.serie)}" onchange="nfSetCab('serie',this.value)"></div>
+      <div class="form-group"><label class="form-label">Emissão</label><input type="date" class="form-input" value="${_nf.emissao}" onchange="nfSetCab('emissao',this.value)"></div>
+      <div class="form-group"><label class="form-label">Chegou em <span class="req">*</span></label><input type="date" class="form-input" value="${_nf.entrada}" onchange="nfSetCab('entrada',this.value)"></div>
+    </div>`;
+  const itens=_nf.itens.map((it,n)=>{
+    const linhas=_nfLinhasAbertas(it.itemId);
+    const sobra=_nfSobra(it);
+    const alocTot=Object.values(it.aloc).reduce((a,q)=>a+(Number(q)||0),0);
+    const excesso=alocTot>(Number(it.qtd)||0)+1e-6;
+    const tabLinhas=it.itemId?(linhas.length?`<table style="width:100%;font-size:12px;border-collapse:collapse;margin-top:6px;">
+        <thead><tr style="background:#eef2f6;"><th style="text-align:left;padding:5px 8px;">Vai para</th><th style="text-align:left;padding:5px 8px;">Natureza · centro de custo</th><th style="text-align:right;padding:5px 8px;">Falta receber</th><th style="text-align:right;padding:5px 8px;width:120px;">Desta nota</th></tr></thead>
+        <tbody>${linhas.map(l=>{
+          const nat=l.si?(l.si.natureza||''):'',cc=l.si?(l.si.centro_custo||''):'';
+          const rot=l.tipo==='pedido'?`Pedido #${String(l.pedido.numero||0).padStart(4,'0')} · ${_nfEsc(l.forn||'—')}${l.sol?` · Sol #${String(l.sol.numero||0).padStart(4,'0')}`:''}`:`Solicitação #${String(l.sol.numero||0).padStart(4,'0')} <span style="color:#b45309;">(aprovada, sem pedido — o pedido é criado ao salvar)</span>`;
+          const mesmoForn=l.forn&&_nf.forn&&l.forn.toLowerCase()===_nf.forn.toLowerCase().trim();
+          return `<tr style="border-top:1px solid #eef2f6;${mesmoForn?'background:#f0fdf4;':''}"><td style="padding:5px 8px;">${rot}${l.sol&&l.sol.solicitante?`<div style="color:#94a3b8;font-size:11px;">Solic.: ${_nfEsc(l.sol.solicitante)} · ${_nfEsc(l.data||'')}</div>`:''}</td>
+            <td style="padding:5px 8px;color:#475569;font-size:11px;">${_nfEsc(nat)||'—'}<br>${_nfEsc(cc)||''}</td>
+            <td style="padding:5px 8px;text-align:right;">${qShow(l.rest)} ${_nfEsc(it.un)}</td>
+            <td style="padding:5px 8px;text-align:right;"><input type="number" min="0" step="0.01" class="form-input" style="width:100px;text-align:right;" value="${it.aloc[l.key]||''}" onchange="nfSetAloc('${it.uid}','${l.key}',this.value)"></td></tr>`;
+        }).join('')}</tbody></table>`:`<div style="font-size:12px;color:#94a3b8;margin-top:6px;">Nenhum pedido ou solicitação em aberto para este item — a nota entra como <strong>avulsa</strong>.</div>`):'';
+    const blocoSobra=it.itemId&&sobra>0?`<div style="margin-top:8px;background:#fffbeb;border:1.5px solid #fcd34d;border-radius:10px;padding:8px 10px;">
+        <div style="font-size:12px;font-weight:800;color:#92400e;margin-bottom:6px;">${qShow(sobra)} ${_nfEsc(it.un)} sem pedido/solicitação — diga para onde vai o custo</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <select class="form-input" onchange="nfSetItem('${it.uid}','natId',this.value)">${_nfOptsNat(it.natId)}</select>
+          <select class="form-input" onchange="nfSetItem('${it.uid}','ccId',this.value)">${_nfOptsCc(it.ccId)}</select>
+        </div></div>`:'';
+    return `<div style="border:1.5px solid ${excesso?'#fca5a5':'#e2e8f0'};border-radius:12px;padding:10px 12px;margin-bottom:10px;background:#fff;">
+      <div style="display:grid;grid-template-columns:2.4fr .8fr 1fr 1fr auto;gap:8px;align-items:end;">
+        <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:11px;">Item ${n+1} da nota <span class="req">*</span></label><input class="form-input" list="nf-item-lista" value="${_nfEsc(it.nomeBusca||it.nome)}" onchange="nfSetItem('${it.uid}','nome',this.value)" placeholder="Digite o nome do item do cadastro">
+          ${it.nomeBusca&&!it.itemId?'<div style="font-size:11px;color:#dc2626;">Item não encontrado no cadastro — escolha da lista.</div>':''}</div>
+        <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:11px;">Qtd${it.un?' ('+_nfEsc(it.un)+')':''}</label><input type="number" min="0" step="0.01" class="form-input" value="${it.qtd||''}" onchange="nfSetItem('${it.uid}','qtd',this.value)"></div>
+        <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:11px;">R$ unitário</label><input type="number" min="0" step="0.0001" class="form-input" value="${it.vu||''}" oninput="nfSetItem('${it.uid}','vu',this.value)"></div>
+        <div style="font-size:12px;"><div class="form-label" style="font-size:11px;">Total</div><strong id="nf-vt-${it.uid}" style="color:#15803d;">${_nfBRL((Number(it.qtd)||0)*(Number(it.vu)||0))}</strong></div>
+        <button class="btn btn-ghost btn-sm" style="color:#dc2626;" onclick="nfRemItem('${it.uid}')" title="Tirar este item">✕</button>
+      </div>
+      ${it.itemId?`<div style="display:flex;gap:14px;align-items:center;margin-top:8px;font-size:12px;flex-wrap:wrap;">
+        <strong>Destino:</strong>
+        <label style="cursor:pointer;"><input type="radio" name="nfd-${it.uid}" ${it.destino==='estoque'?'checked':''} onchange="nfSetItem('${it.uid}','destino','estoque')" ${it.tipo==='epi'?'disabled':''}> 📦 Fica no estoque <span style="color:#94a3b8;">(custo entra na saída)</span></label>
+        <label style="cursor:pointer;"><input type="radio" name="nfd-${it.uid}" ${it.destino==='aplicado'?'checked':''} onchange="nfSetItem('${it.uid}','destino','aplicado')" ${it.tipo==='epi'?'disabled':''}> 🔧 Aplicado direto <span style="color:#94a3b8;">(custo entra hoje, na linha do centro de custo)</span></label>
+        ${excesso?'<span style="color:#dc2626;font-weight:700;">A soma distribuída passa da quantidade da nota.</span>':''}
+      </div>`:''}
+      ${tabLinhas}${blocoSobra}
+    </div>`;
+  }).join('');
+  el.innerHTML=dl+cab+`<div style="font-size:13px;font-weight:800;color:#1e3a5f;margin:4px 0 8px;">Itens da nota</div>`+itens+
+    `<button class="btn btn-secondary btn-sm" onclick="nfAddItem();nfRender();">+ Item da nota</button>
+    <div style="display:grid;grid-template-columns:1fr 1fr 3fr;gap:10px;margin-top:12px;align-items:end;">
+      <div class="form-group" style="margin:0;"><label class="form-label">Desconto (R$)</label><input type="number" min="0" step="0.01" class="form-input" value="${_nf.desconto||''}" oninput="nfSetCab('desconto',this.value)"></div>
+      <div class="form-group" style="margin:0;"><label class="form-label">Frete (R$)</label><input type="number" min="0" step="0.01" class="form-input" value="${_nf.frete||''}" oninput="nfSetCab('frete',this.value)"></div>
+      <div class="form-group" style="margin:0;"><label class="form-label">Observação</label><input class="form-input" value="${_nfEsc(_nf.obs)}" onchange="nfSetCab('obs',this.value)"></div>
+    </div>
+    <div id="nf-totais" style="margin-top:12px;padding:10px 12px;background:#f0fdf4;border:1.5px solid #86efac;border-radius:10px;font-size:13px;"></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+      <button class="btn btn-secondary" onclick="closeModal('m-nf')">Cancelar</button>
+      <button class="btn btn-primary" id="nf-btn-salvar" style="background:#16a34a;" onclick="nfSalvar()">✅ Lançar nota</button>
+    </div>`;
+  nfRenderTotais();
+}
+async function nfSalvar(){
+  if(typeof guardAction==='function'&&!guardAction('solicitacoes','edit'))return;
+  const N=_nf;if(!N)return;
+  const itens=N.itens.filter(it=>it.itemId&&Number(it.qtd)>0);
+  if(!String(N.forn).trim()){toast('Informe o fornecedor da nota.','warning');return;}
+  if(!String(N.numero).trim()){toast('Informe o número da NF.','warning');return;}
+  if(!itens.length){toast('Informe ao menos um item com quantidade.','warning');return;}
+  if(N.itens.some(it=>(it.nomeBusca||it.nome)&&!it.itemId)){toast('Tem item que não está no cadastro. Escolha da lista.','warning');return;}
+  for(const it of itens){
+    const tot=Object.values(it.aloc).reduce((a,q)=>a+(Number(q)||0),0);
+    if(tot>Number(it.qtd)+1e-6){toast(`"${it.nome}": distribuído (${qShow(tot)}) passa da quantidade da nota (${qShow(it.qtd)}).`,'danger');return;}
+    for(const l of _nfLinhasAbertas(it.itemId)){if((Number(it.aloc[l.key])||0)>l.rest+1e-6){toast(`"${it.nome}": ${qShow(it.aloc[l.key])} passa do que falta receber nessa linha (${qShow(l.rest)}).`,'danger');return;}}
+    if(_nfSobra(it)>1e-6&&(!it.natId||!it.ccId)){toast(`"${it.nome}": ${qShow(_nfSobra(it))} sem pedido — informe natureza e centro de custo.`,'warning');return;}
+  }
+  const btn=document.getElementById('nf-btn-salvar');if(btn){btn.disabled=true;btn.textContent='⏳ Lançando...';}
+  const agora=new Date().toISOString(),resp=(_user&&_user.nome)||'';
+  try{
+    const fo=(_fornecedores||[]).find(f=>f.nome.toLowerCase()===String(N.forn).toLowerCase().trim());
+    const T=_nfTotais();
+    const{data:nfRow,error:eNf}=await db(_supabase.from('nf_entradas').insert({numero:String(N.numero).trim(),serie:N.serie||null,fornecedor_id:fo?fo.id:null,fornecedor_nome:fo?fo.nome:String(N.forn).trim(),
+      data_emissao:N.emissao||null,data_entrada:N.entrada,valor_produtos:T.prod,desconto:Number(N.desconto)||0,frete:Number(N.frete)||0,valor_total:T.final,obs:N.obs||null,recebido_por:resp}).select().single(),'gravar a nota');
+    if(eNf||!nfRow)throw new Error((eNf&&eNf.message)||'a nota não foi gravada (rodou a migration 207?)');
+    // por pedido: o que vai entrar em cada recebimento
+    const porPedido={}; // pedidoId → {pedido, itens:[{insumo_id,nome,qtd,valor_unitario}], partes:[nfItemId...]}
+    for(const it of itens){
+      const linhas=_nfLinhasAbertas(it.itemId);
+      const cad=(_itens||[]).find(x=>x.id===it.itemId)||{};
+      const vuNota=(Number(it.vu)||0)*T.fator; // com frete/desconto rateado
+      const partes=[];
+      for(const l of linhas){const q=Number(it.aloc[l.key])||0;if(q>0)partes.push({l,q});}
+      const sobra=_nfSobra(it);
+      if(sobra>1e-6)partes.push({l:null,q:sobra});
+      for(const pt of partes){
+        let nat=null,cc=null;
+        if(pt.l){nat=_nfNatDe(pt.l.si&&pt.l.si.natureza);cc=_nfCcDe(pt.l.si&&pt.l.si.centro_custo);}
+        else{nat=(_naturezas||[]).find(n=>n.id===it.natId)||null;cc=(_centrosCusto||[]).find(n=>n.id===it.ccId)||null;}
+        const destino=it.tipo==='epi'?'estoque':it.destino;
+        const{data:ni,error:eNi}=await db(_supabase.from('nf_entrada_itens').insert({nf_id:nfRow.id,item_id:it.itemId,item_tipo:it.tipo,nome:it.nome,unidade:it.un,qtd:pt.q,
+          valor_unit:Number(it.vu)||0,valor_total:Number((pt.q*vuNota).toFixed(2)),destino,
+          natureza_id:nat?nat.id:null,natureza_nome:nat?(nat.codigo+' - '+nat.nome):(pt.l&&pt.l.si&&pt.l.si.natureza)||null,
+          centro_custo_id:cc?cc.id:null,centro_custo_nome:cc?(cc.codigo+' - '+cc.nome):(pt.l&&pt.l.si&&pt.l.si.centro_custo)||null,
+          obs:pt.l?(pt.l.tipo==='pedido'?'pedido #'+pt.l.pedido.numero:'solicitação #'+pt.l.sol.numero):'avulso (sem pedido)'}).select().single(),'gravar item da nota');
+        if(eNi||!ni)throw new Error((eNi&&eNi.message)||'item da nota não gravado');
+        // estoque: só o que fica no estoque
+        if(destino==='estoque'){
+          await creditarEstoqueRecebimento({it:cad,insumoId:it.itemId,delta:pt.q,data:N.entrada,valorUnitario:vuNota,pedidoId:pt.l&&pt.l.tipo==='pedido'?pt.l.pedido.id:null,
+            obs:'Entrada NF '+N.numero+' — '+(fo?fo.nome:N.forn)+(pt.l?(pt.l.tipo==='pedido'?' · pedido #'+String(pt.l.pedido.numero).padStart(4,'0'):' · sol #'+String(pt.l.sol.numero).padStart(4,'0')):' · avulso'),
+            extra:{nota_fiscal:String(N.numero).trim(),natureza_id:nat?nat.id:null,natureza_nome:nat?nat.nome:null,centro_custo_id:cc?cc.id:null,fornecedor_id:fo?fo.id:null}});
+        }
+        if(pt.l){
+          let ped=pt.l.tipo==='pedido'?pt.l.pedido:null;
+          if(!ped){
+            // solicitação aprovada sem pedido: cria o pedido agora (igual ao recebimento de sempre)
+            const ja=Object.values(porPedido).find(x=>x.pedido.solicitacao_id===pt.l.sol.id);
+            if(ja)ped=ja.pedido;else{
+              const{data:ult}=await _supabase.from('compras_pedidos').select('numero').order('numero',{ascending:false}).limit(1);
+              const numPed=((ult&&ult[0]&&Number(ult[0].numero))||0)+1;
+              const c=pt.l.sol;
+              const{data:pn,error:ePn}=await db(_supabase.from('compras_pedidos').insert({numero:numPed,solicitacao_id:c.id,data:N.entrada,comprador:resp,fornecedor_id:fo?fo.id:null,fornecedor:fo?fo.nome:String(N.forn).trim(),status:'emitido',valor_total:0,
+                itens:(c.itens||[]).map(i=>({insumo_id:i.insumo_id,nome:i.nome,unidade:i.unidade||'un',qtd:Number(i.quantidade!=null?i.quantidade:i.qtd)||0,preco_unit:i.insumo_id===it.itemId?Number(it.vu)||0:0,qtd_recebida:0})),
+                historico:[{acao:'emitido',por:resp,em:agora,obs:'Pedido gerado na Entrada por NF '+N.numero+' (solicitação aprovada sem pedido)'}],obs:'Gerado na Entrada por NF '+N.numero,atualizado_em:agora}).select().single(),'criar pedido');
+              if(ePn||!pn)throw new Error('Não consegui criar o pedido da solicitação #'+c.numero);
+              _comprasPeds.unshift(pn);ped=pn;
+              for(const ct of (_comprasCots||[]).filter(x=>x.solicitacao_id===c.id)){
+                const h=[...(ct.historico||[]),{acao:'cancelada',por:resp,em:agora,obs:'Encerrada: recebido na Entrada por NF (pedido #'+numPed+')'}];
+                await db(_supabase.from('compras_cotacoes').update({status:'cancelada',historico:h,atualizado_em:agora}).eq('id',ct.id),'encerrar cotação');
+              }
+            }
+          }
+          const g=porPedido[ped.id]=porPedido[ped.id]||{pedido:ped,itens:[],partes:[]};
+          const ex=g.itens.find(x=>x.insumo_id===it.itemId);
+          if(ex){ex.qtd+=pt.q;ex.valor_total=ex.qtd*ex.valor_unitario;}else g.itens.push({insumo_id:it.itemId,nome:it.nome,qtd:pt.q,valor_unitario:Number(vuNota.toFixed(4)),valor_total:pt.q*vuNota});
+          g.partes.push({nfItemId:ni.id,q:pt.q,solId:ped.solicitacao_id||null});
+        }
+      }
+    }
+    // um recebimento por pedido + baixa do saldo do pedido + status da solicitação
+    let numRec=((_comprasRecs||[]).length?Math.max(...(_comprasRecs||[]).map(x=>Number(x.numero)||0)):0);
+    for(const g of Object.values(porPedido)){
+      const p=g.pedido;numRec++;
+      const geral=g.itens.reduce((a,x)=>a+(Number(x.valor_total)||0),0);
+      const{data:rec}=await db(_supabase.from('compras_recebimentos').insert({pedido_id:p.id,numero:numRec,data:N.entrada,recebido_por:resp,itens:g.itens,nota_fiscal:String(N.numero).trim(),
+        obs:'Entrada por NF '+N.numero+(N.obs?' — '+N.obs:''),nao_conforme:false,desconto:0,frete:0,valor_total_geral:geral,valor_final:geral,
+        historico:[{acao:'recebido',por:resp,em:agora,obs:'Entrada por NF '+N.numero+' (nota distribuída entre pedidos)'}]}).select().single(),'gravar recebimento');
+      for(const pt of g.partes){await db(_supabase.from('nf_item_alocacoes').insert({nf_item_id:pt.nfItemId,pedido_id:p.id,solicitacao_id:pt.solId,recebimento_id:rec?rec.id:null,qtd:pt.q}),'ligar nota ao pedido');}
+      const novosItens=(p.itens||[]).map(i=>{const r=g.itens.find(x=>x.insumo_id===i.insumo_id);return r?{...i,qtd_recebida:(Number(i.qtd_recebida)||0)+r.qtd}:i;});
+      const tudo=novosItens.every(i=>(Number(i.qtd_recebida)||0)>=(Number(i.qtd)||0));
+      const novoStatus=tudo?'recebido_total':'recebido_parcial';
+      await db(_supabase.from('compras_pedidos').update({itens:novosItens,status:novoStatus,atualizado_em:agora}).eq('id',p.id),'baixar o pedido');
+      p.itens=novosItens;p.status=novoStatus;
+      if(p.solicitacao_id){const st=_solTodaRecebida(p)?'atendida':'em_pedido';await db(_supabase.from('compras_solicitacoes').update({status:st,atualizado_em:agora}).eq('id',p.solicitacao_id),'status da solicitação');}
+    }
+    try{await addLog('CREATE','SOLICITACOES','nf-'+N.numero,'Entrada por NF '+N.numero+' — '+(fo?fo.nome:N.forn)+' · '+itens.length+' item(ns) · '+Object.keys(porPedido).length+' pedido(s) · '+_nfBRL(T.final));}catch(e){}
+    toast('✅ NF '+N.numero+' lançada: '+Object.keys(porPedido).length+' pedido(s) baixado(s).','success');
+    closeModal('m-nf');_nf=null;
+    await init();showTab('recebimentos');
+  }catch(e){toast('Erro ao lançar a nota: '+(e.message||e),'danger');console.error('[entrada NF]',e);}
+  finally{if(btn){btn.disabled=false;btn.textContent='✅ Lançar nota';}}
+}
 function imprimirRecebimentoSol(id){
   const r=(_comprasRecs||[]).find(x=>x.id===id);if(!r)return;
   const p=(_comprasPeds||[]).find(x=>x.id===r.pedido_id);
@@ -2102,7 +2360,7 @@ async function salvarNovoItem(){
      · Insumos       → insumos_movimentos (é o ledger que insumos.html soma)
      · EPI           → epi_cadastro.estoque_atual (mesma conta que epi.html faz)
    ═════════════════════════════════════════════════════════════════════════ */
-async function creditarEstoqueRecebimento({it,insumoId,delta,data,valorUnitario,obs,pedidoId}){
+async function creditarEstoqueRecebimento({it,insumoId,delta,data,valorUnitario,obs,pedidoId,extra}){
   const d=Number(delta)||0;
   const vu=(valorUnitario==null||valorUnitario==='')?null:Number(valorUnitario);
   const resp=(_user&&(_user.nome||_user.email))||null;
@@ -2149,7 +2407,7 @@ async function creditarEstoqueRecebimento({it,insumoId,delta,data,valorUnitario,
   // ── Almoxarifado: comportamento de sempre ──────────────────────────────
   if(d!==0){
     try{await _supabase.from('almoxarifado_movimentos').insert({insumo_id:insumoId,tipo:d>0?'entrada':'saida',
-      quantidade:Math.abs(d),data,valor_unitario:vu,observacao:obs||null});}catch(e){}
+      quantidade:Math.abs(d),data,valor_unitario:vu,observacao:obs||null,...(extra||{})});}catch(e){}
   }
   if(it){
     const upd={};
