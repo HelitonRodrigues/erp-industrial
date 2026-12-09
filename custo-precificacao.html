@@ -3063,6 +3063,44 @@ function renderConfigLinha(r) {
 
 const REAL_ORIGEM = { AUTO: 'auto', SEM_FONTE: 'semfonte', MANUAL: 'manual' };
 
+/* ── Qual item do plano recebe uma nota fiscal (09/12) ─────────────────────────
+   1º a natureza que ESTE planejamento ligou a um item (item.naturezasReal — serve
+   para itens novos/personalizados ou para mudar o destino de uma natureza);
+   2º se o plano tirou a natureza do item padrão (item.naturezasExcluidas), ninguém;
+   3º o mapa geral natureza → item (custo_mapa_natureza, vem pronto na view). */
+function _natCodigoDe(txt) { const m = /^\s*(\S+)\s+-\s/.exec(String(txt || '')); return m ? m[1] : (String(txt || '').trim() || null); }
+function _donoNF(row) {
+  const cod = _natCodigoDe(row.natureza_nome);
+  const itens = (state.insumos || []).filter((x) => !x.removido);
+  if (cod) {
+    const dono = itens.find((x) => (x.naturezasReal || []).includes(cod));
+    if (dono) return dono.id;
+    if (itens.some((x) => x.id === row.custo_item && (x.naturezasExcluidas || []).includes(cod))) return null;
+  }
+  return row.custo_item || null;
+}
+function _naturezasDoItem(item) {
+  const mapa = ((state._real || {}).mapaNatureza || []).filter((m) => m.custo_item === item.id).map((m) => m.natureza_codigo);
+  const fora = item.naturezasExcluidas || [];
+  return [...new Set([...mapa.filter((c) => !fora.includes(c)), ...(item.naturezasReal || [])])]
+    .filter((c) => !(state.insumos || []).some((o) => o.id !== item.id && !o.removido && (o.naturezasReal || []).includes(c)));
+}
+function addNaturezaItem(itemId, cod) {
+  const it = (state.insumos || []).find((x) => x.id === itemId); if (!it || !cod) return;
+  it.naturezasReal = [...new Set([...(it.naturezasReal || []), cod])];
+  it.naturezasExcluidas = (it.naturezasExcluidas || []).filter((c) => c !== cod);
+  // a mesma natureza não pode alimentar dois itens do plano
+  (state.insumos || []).forEach((o) => { if (o.id !== itemId) o.naturezasReal = (o.naturezasReal || []).filter((c) => c !== cod); });
+  render();
+}
+function tirarNaturezaItem(itemId, cod) {
+  const it = (state.insumos || []).find((x) => x.id === itemId); if (!it) return;
+  if ((it.naturezasReal || []).includes(cod)) it.naturezasReal = it.naturezasReal.filter((c) => c !== cod);
+  else it.naturezasExcluidas = [...new Set([...(it.naturezasExcluidas || []), cod])];
+  render();
+}
+
+
 /* Itens compartilhados: de onde cada um tira o realizado. `fonte:null` = não existe
    origem no sistema, assume o planejado (decisão registrada com o dono). */
 const REAL_FONTE_COMPART = {
@@ -3186,6 +3224,12 @@ async function carregarRealizado(forcar) {
         _supabase.from('lenha_fechamentos').select('id,numero,fornecedor_nome,periodo_ini,periodo_fim,preco_m3,total_m3,valor_total,status,nf_numero,nf_arquivo,nf_nome').lte('periodo_ini', per.fim).gte('periodo_fim', per.ini),
       ]);
       r.entradasNF = ent && !ent.error ? (ent.data || []) : [];
+      const [nats, mapa] = await Promise.all([
+        _supabase.from('naturezas_custo').select('id,codigo,nome,grupo').eq('status', 'ativo').order('codigo'),
+        _supabase.from('custo_mapa_natureza').select('natureza_codigo,custo_item'),
+      ]);
+      r.naturezas = nats && !nats.error ? (nats.data || []) : [];
+      r.mapaNatureza = mapa && !mapa.error ? (mapa.data || []) : [];
       r.fechLenha = fech && !fech.error ? (fech.data || []) : [];
     } catch (e) { r.entradasNF = []; r.fechLenha = []; }
     r.ops = prod.data || [];
@@ -3401,7 +3445,7 @@ function _realCompartDoItem(item, real, rPlan, prodReal) {
     tonPorLinhaReal[ln] = t; tonTotalReal += t;
   });
 
-  if (!cfg.fonte && !(real.custoNF || []).some((c) => c.custo_item === item.id)) return vazio();
+  if (!cfg.fonte && !(real.custoNF || []).some((c) => _donoNF(c) === item.id)) return vazio();
 
   if (cfg.fonte === 'tonelagem') {                       // frete
     const rsTon = Number(item.custoPorTonEditado != null ? item.custoPorTonEditado : item.custoPorTon) || 0;
@@ -3441,7 +3485,7 @@ function _realCompartDoItem(item, real, rPlan, prodReal) {
   /* Sem fonte própria (manutenção, material de consumo, EPI, energia…): se houver
      nota fiscal aplicada direto com natureza deste item, ELA é o realizado. Linha vem
      do centro de custo; nota sem linha (oficina, geral) é rateada pela tonelagem. */
-  const doNF = !cfg.fonte ? (real.custoNF || []).filter((c) => c.custo_item === item.id) : [];
+  const doNF = !cfg.fonte ? (real.custoNF || []).filter((c) => _donoNF(c) === item.id) : [];
   if (doNF.length) {
     const porLinha = {}; let v = 0, semLinha = 0;
     doNF.forEach((c) => {
@@ -4248,6 +4292,18 @@ function renderPlanRealizado(r) {
     + `<div style="margin-top:14px;">${_realExplicaAjustado([...det.diretos, ...det.compart])}</div>`
     + _realTabelaInsumos('🧾 Insumos diretos', 'Realizado vem das baixas de insumos.html: por OP e lançamentos do dia sem OP.', det.diretos, escopo, planD, cu.diretos)
     + _realTabelaInsumos('🔗 Insumos compartilhados', 'Cada um tem sua própria origem; onde não existe fonte no sistema, o realizado assume o planejado e a linha fica marcada.', det.compart, escopo, planC, cu.compart)
+    + (() => {
+        if (escopo !== '__TOTAL__') return '';
+        const ids = new Set((state.insumos || []).filter((x) => !x.removido).map((x) => x.id));
+        const sem = ((real || {}).custoNF || []).filter((c) => { const d = _donoNF(c); return !d || !ids.has(d) || !!(REAL_FONTE_COMPART[d] || {}).fonte; });
+        if (!sem.length) return '';
+        const g = {};
+        sem.forEach((c) => { const k = c.natureza_nome || '(sem natureza)'; const q = g[k] = g[k] || { valor: 0, notas: new Set() }; q.valor += Number(c.valor) || 0; q.notas.add(c.nf_numero); });
+        return `<div class="card" style="margin-top:14px;"><h3 class="cp-h3">🧾 Notas aplicadas sem item no plano</h3>
+          <p class="cp-ajuda">Notas lançadas como <strong>aplicado direto</strong> cuja natureza não alimenta nenhum item deste planejamento. <strong>Não entram no custo realizado acima</strong> — abra um item (ou crie um em Configuração da Linha → "+ Adicionar item de custo") e ligue a natureza em "🔗 Naturezas que alimentam este item".</p>
+          <div class="table-wrap cp-tabela-estreita"><table><thead><tr><th>Natureza</th><th>NFs</th><th class="cp-num">Valor</th></tr></thead>
+          <tbody>${Object.entries(g).sort((a, b) => b[1].valor - a[1].valor).map(([k, x]) => `<tr><td>${esc(k)}</td><td>${[...x.notas].map(esc).join(', ')}</td><td class="cp-num">${fmtBRL(x.valor)}</td></tr>`).join('')}</tbody></table></div></div>`;
+      })()
     + (cons.orfaos.length && escopo === '__TOTAL__' ? `<div class="card" style="margin-top:14px;">
         <h3 class="cp-h3">📎 Consumo lançado sem item no plano</h3>
         <p class="cp-ajuda">Saiu do estoque por OP no mês, mas nenhum insumo deste planejamento reclamou. <strong>Não entra no custo realizado acima</strong> — ou falta cadastrar o insumo no plano, ou o nome está diferente dos dois lados.</p>
@@ -4959,7 +5015,7 @@ function _capTelaInsumo(nav) {
   }
   // ── 📥 Entradas do mês: o que foi COMPRADO deste item, ao lado do que foi consumido
   const insumoIds = new Set((reg.lancs || []).map((c) => c.insumoId || c.item_id).filter(Boolean));
-  const entradas = ((state._real || {}).entradasNF || []).filter((e) => e.custo_item === id || (e.item_id && insumoIds.has(e.item_id)))
+  const entradas = ((state._real || {}).entradasNF || []).filter((e) => _donoNF(e) === id || (e.item_id && insumoIds.has(e.item_id)))
     .filter((e) => escopo === '__TOTAL__' || !e.linha || e.linha === escopo)
     .sort((a, b) => String(a.data).localeCompare(String(b.data)));
   const fechs = id === 'lenha' ? ((state._real || {}).fechLenha || []).filter((f) => f.status !== 'cancelado') : [];
@@ -5000,11 +5056,34 @@ function _capTelaInsumo(nav) {
     ${d.planFlex != null && item.classificacao !== 'FIXO' ? `<div><strong>Plano ajustado:</strong> ${d.viaFicha ? `ficha técnica (insumos.html) aplicada ao que as OPs produziram = ${_fmtQ(qtdFlex, un)} ${esc(un)}` : `${fmtBRL(d.plan)} × ${fmtPct(d.fator, 1)} da produção prevista`} = <strong>${fmtBRL(d.planFlex)}</strong></div>` : (item.classificacao === 'FIXO' ? '<div><strong>Item fixo:</strong> não encolhe com a produção.</div>' : '<div><strong>Plano ajustado:</strong> — o plano não previa produção do produto deste item neste recorte.</div>')}
     <div><strong>Realizado:</strong> ${esc(reg.obs || '')}</div>
   </div>`;
+  // ── 🔗 Naturezas que alimentam este item (só para itens sem fonte própria)
+  let natHtml = '';
+  if (!ehDireto && !(REAL_FONTE_COMPART[id] || {}).fonte) {
+    const nats = (state._real || {}).naturezas || [];
+    const minhas = _naturezasDoItem(item);
+    const nomeNat = (c) => { const n = nats.find((x) => x.codigo === c); return n ? `${c} - ${n.nome}` : c; };
+    const livres = nats.filter((n) => !minhas.includes(n.codigo));
+    natHtml = _capH4('🔗 Naturezas que alimentam este item', 'nota fiscal aplicada direto com estas naturezas entra aqui')
+      + `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">${minhas.length ? minhas.map((c) => `<span style="background:#e0f2fe;border-radius:999px;padding:4px 10px;font-size:12px;">${esc(nomeNat(c))} <a href="javascript:void 0" style="color:#dc2626;text-decoration:none;" title="Tirar esta natureza deste item" onclick="tirarNaturezaItem('${_capEsc(id)}','${_capEsc(c)}')">✕</a></span>`).join('') : '<span class="cp-muted" style="font-size:12px;">Nenhuma natureza ligada — este item não recebe nota.</span>'}</div>
+        <div style="display:flex;gap:6px;align-items:center;"><select id="cp-nat-add" class="form-input" style="max-width:420px;"><option value="">+ ligar uma natureza a este item…</option>${livres.map((n) => `<option value="${esc(n.codigo)}">${esc(n.codigo)} - ${esc(n.nome)}</option>`).join('')}</select>
+        <button class="btn btn-secondary btn-sm" onclick="addNaturezaItem('${_capEsc(id)}', document.getElementById('cp-nat-add').value)">Ligar</button></div>
+        <p class="cp-ajuda" style="margin-top:4px;">Vale para este planejamento — <strong>salve o planejamento</strong> depois de mudar. Uma natureza só alimenta um item.</p>`;
+  }
+  // ── por centro de custo / equipamento (notas)
+  let ccHtml = '';
+  if (tl === 'nf') {
+    const g = {};
+    (reg.lancs || []).forEach((c) => { const k = c.centro_custo_nome || '(sem centro de custo)'; const q = g[k] = g[k] || { valor: 0, n: 0, linha: c.linha }; q.valor += Number(c.valor) || 0; q.n++; });
+    const tot = Object.values(g).reduce((a, x) => a + x.valor, 0);
+    ccHtml = _capH4('🏷️ Por centro de custo / equipamento', 'onde o gasto foi aplicado') + `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Centro de custo</th><th>Vai para</th><th class="cp-num">Itens</th><th class="cp-num">Valor</th><th class="cp-num">%</th></tr></thead>
+      <tbody>${Object.entries(g).sort((a, b) => b[1].valor - a[1].valor).map(([k, x]) => `<tr><td><strong>${esc(k)}</strong></td><td>${x.linha ? esc(x.linha) : '<span class="cp-muted">geral da fábrica — dividido pela tonelagem das linhas</span>'}</td><td class="cp-num">${x.n}</td><td class="cp-num"><strong>${fmtBRL(x.valor)}</strong></td><td class="cp-num">${tot > 0 ? fmtPct(x.valor / tot, 1) : '—'}</td></tr>`).join('')}</tbody></table></div>`;
+  }
   return kp + decomp
     + (pts.length ? _capH4('📊 Realizado por dia', '') + _capMiniBarrasDia(pts, (v) => fmtBRL(v).replace('R$', '').trim()) : '')
     + `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(520px,1fr));gap:16px;align-items:start;">
         <div>${_capH4('🔎 Consumo — de onde vem o realizado', '') + lancHtml}</div>
         <div>${entradasHtml}</div></div>`
+    + ccHtml + natHtml
     + porLinhaHtml
     + _capH4('🧮 Como o planejado foi calculado', '') + planHtml;
 }
@@ -8541,6 +8620,8 @@ function aplicarEstadoSalvo(snap) {
       if (typeof salvo.precoUnitarioRef === 'number') merged.precoUnitarioRef = salvo.precoUnitarioRef;
       if (typeof salvo.pesoUnidadeRef === 'number') merged.pesoUnidadeRef = salvo.pesoUnidadeRef;
       if (salvo.classificacao) merged.classificacao = salvo.classificacao;
+      if (Array.isArray(salvo.naturezasReal)) merged.naturezasReal = salvo.naturezasReal;          // (09/12) natureza → item
+      if (Array.isArray(salvo.naturezasExcluidas)) merged.naturezasExcluidas = salvo.naturezasExcluidas;
       return merged;
     });
     // preserva itens personalizados (adicionados pela pessoa) que não existem no INSUMOS_BASE
