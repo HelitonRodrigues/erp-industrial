@@ -429,7 +429,7 @@ div:has(> #tbtn-dashboard) .tab-btn.active{background:var(--accent) !important;c
 
 <!-- ═════ MODAL ENTRADA DIESEL ═════ -->
 <div id="m-entrada" class="modal-overlay hidden" onclick="if(event.target===this)closeModal('m-entrada')">
-  <div class="modal" style="max-width:540px;">
+  <div class="modal" style="max-width:600px;">
     <div class="modal-header"><div class="modal-title">📥 Entrada de Diesel</div><button class="modal-close" onclick="closeModal('m-entrada')">✕</button></div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
       <div class="form-group"><label class="form-label">Data *</label><input id="ent-data" type="date" class="form-input"></div>
@@ -439,15 +439,26 @@ div:has(> #tbtn-dashboard) .tab-btn.active{background:var(--accent) !important;c
         <label class="form-label">Litros *</label>
         <input id="ent-litros" type="number" class="form-input" min="0" step="0.1" placeholder="0,0" oninput="_calcVL()">
       </div>
-      <div class="form-group"><label class="form-label">Nº Nota Fiscal</label><input id="ent-nf" type="text" class="form-input" placeholder="NF-12345"></div>
+      <div style="grid-column:1/-1;background:#f8fafc;border:1.5px dashed #94a3b8;border-radius:10px;padding:10px 12px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong style="font-size:12px;color:#042D4D;">🧾 Nota (PDF / XML)</strong>
+          <input type="file" id="ent-arq" accept=".pdf,.xml,image/*" multiple style="display:none;" onchange="entAnexar(this.files);this.value='';">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('ent-arq').click()">📎 Anexar</button>
+          <span style="font-size:11px;color:#64748b;">o XML preenche NF, fornecedor, litros e valor sozinho</span>
+        </div>
+        <div id="ent-arq-lista" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;"></div>
+      </div>
+      <div class="form-group"><label class="form-label">Nº Nota Fiscal</label><input id="ent-nf" type="text" class="form-input" placeholder="NF-12345" oninput="entStatusCusto()"></div>
+      <div class="form-group"><label class="form-label">Nº do pedido <span style="font-weight:400;color:#94a3b8;">(se a NF ainda não chegou)</span></label><input id="ent-pedido" type="text" class="form-input" placeholder="12840/2026" oninput="entStatusCusto()"></div>
       <div class="form-group"><label class="form-label">Valor da DANFE (R$)</label><input id="ent-valor" type="number" class="form-input" min="0" step="0.01" placeholder="0,00" oninput="_calcVL()"></div>
-      <div class="form-group"><label class="form-label">Valor por litro (R$)</label><input id="ent-valor-litro" type="number" class="form-input" min="0" step="0.001" placeholder="auto (DANFE ÷ litros)"></div>
+      <div class="form-group"><label class="form-label">Valor por litro (R$)</label><input id="ent-valor-litro" type="number" class="form-input" min="0" step="0.001" placeholder="auto (DANFE ÷ litros)" oninput="entStatusCusto()"></div>
       <div class="form-group" style="grid-column:1/-1;"><label class="form-label">Fornecedor</label>
         <input id="ent-forn" type="text" class="form-input" placeholder="Nome do fornecedor"></div>
       <div class="form-group"><label class="form-label">Responsável</label>
         <input id="ent-resp" type="text" class="form-input" list="ab-resp-dl"></div>
       <div class="form-group" style="grid-column:1/-1;"><label class="form-label">Observações</label>
         <input id="ent-obs" type="text" class="form-input"></div>
+      <div id="ent-status-custo" style="grid-column:1/-1;font-size:12px;border-radius:8px;padding:8px 10px;"></div>
       <div id="ent-preview" class="hidden" style="grid-column:1/-1;background:#f0fdf4;border:1.5px solid #86efac;border-radius:8px;padding:10px;font-size:12px;color:#166534;"></div>
     </div>
     <div id="ent-error" class="hidden" style="background:#fef2f2;border:1.5px solid #fca5a5;border-radius:8px;padding:10px;color:#dc2626;font-size:13px;margin-top:8px;"></div>
@@ -1065,7 +1076,7 @@ function renderEntradas(){
   let lista=_entradas;
   if(bombaF)lista=lista.filter(e=>e.bomba_id===bombaF);
   if(ini||fim)lista=lista.filter(e=>noPeriodo(e.data,ini,fim));
-  if(busca)lista=lista.filter(e=>(e.nf||'').toLowerCase().includes(busca)||(e.fornecedor||'').toLowerCase().includes(busca));
+  if(busca)lista=lista.filter(e=>((e.nf||'')+' '+(e.pedido_numero||'')).toLowerCase().includes(busca)||(e.fornecedor||'').toLowerCase().includes(busca));
   const totL=lista.reduce((s,e)=>s+(parseFloat(e.litros)||0),0);
   const totV=lista.reduce((s,e)=>s+(parseFloat(e.valor_danfe)||0),0);
   const tbody=document.getElementById('tbody-entradas');if(!tbody)return;
@@ -1074,7 +1085,7 @@ function renderEntradas(){
     return`<tr>
       <td style="font-size:12px;">${fmt(e.data)}</td>
       <td style="font-size:12px;">${b?.nome||'—'}</td>
-      <td style="font-size:12px;font-family:monospace;">${e.nf||'—'}</td>
+      <td style="font-size:12px;font-family:monospace;">${e.nf?_eEsc(e.nf):(e.pedido_numero?`<span title="Custo provisório até a NF chegar — edite a entrada e coloque o nº da NF" style="background:#fef3c7;color:#92400e;border-radius:6px;padding:1px 6px;font-family:inherit;">🟡 pedido ${_eEsc(e.pedido_numero)}</span>`:'—')}${(Array.isArray(e.arquivos)?e.arquivos:[]).map(a=>` <a href="javascript:void 0" title="${_eEsc(a.nome||'')}" onclick="entAbrirArq('${String(a.path).replace(/'/g,"\\'")}')">${a.tipo==='xml'?'🧾':'📄'}</a>`).join('')}</td>
       <td style="font-size:12px;">${e.fornecedor||'—'}</td>
       <td style="text-align:right;font-weight:700;font-size:13px;color:#16a34a;">${parseFloat(e.litros||0).toFixed(1)}L</td>
       <td style="text-align:right;font-size:12px;font-weight:700;color:#7c3aed;">${e.valor_danfe?'R$ '+parseFloat(e.valor_danfe).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2}):'—'}</td>
@@ -1096,12 +1107,12 @@ function imprimirEntradas(){
   let lista=_entradas.slice();
   if(bombaF)lista=lista.filter(e=>e.bomba_id===bombaF);
   if(ini||fim)lista=lista.filter(e=>noPeriodo(e.data,ini,fim));
-  if(busca)lista=lista.filter(e=>(e.nf||'').toLowerCase().includes(busca)||(e.fornecedor||'').toLowerCase().includes(busca));
+  if(busca)lista=lista.filter(e=>((e.nf||'')+' '+(e.pedido_numero||'')).toLowerCase().includes(busca)||(e.fornecedor||'').toLowerCase().includes(busca));
   if(!lista.length){toast('Nenhuma entrada no filtro atual','warning');return;}
   const totL=lista.reduce((s,e)=>s+(parseFloat(e.litros)||0),0);
   const totV=lista.reduce((s,e)=>s+(parseFloat(e.valor_danfe)||0),0);
   const filtros=[bombaF?'Bomba: '+(_bombas.find(b=>b.id===bombaF)?.nome||''):'',ini?'De '+fmt(ini):'',fim?'até '+fmt(fim):'',busca?'Busca: '+busca:''].filter(Boolean).join(' · ')||'Todas as entradas';
-  const linhas=lista.map(e=>{const b=_bombas.find(x=>x.id===e.bomba_id);return`<tr><td>${fmt(e.data)}</td><td>${b?.nome||'—'}</td><td>${e.nf||'—'}</td><td>${e.fornecedor||'—'}</td><td style="text-align:right;">${parseFloat(e.litros||0).toFixed(1)}L</td><td style="text-align:right;">${e.valor_danfe?'R$ '+parseFloat(e.valor_danfe).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2}):'—'}</td></tr>`;}).join('');
+  const linhas=lista.map(e=>{const b=_bombas.find(x=>x.id===e.bomba_id);return`<tr><td>${fmt(e.data)}</td><td>${b?.nome||'—'}</td><td>${e.nf||(e.pedido_numero?'Pedido '+e.pedido_numero+' (sem NF)':'—')}</td><td>${e.fornecedor||'—'}</td><td style="text-align:right;">${parseFloat(e.litros||0).toFixed(1)}L</td><td style="text-align:right;">${e.valor_danfe?'R$ '+parseFloat(e.valor_danfe).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2}):'—'}</td></tr>`;}).join('');
   _abrirRelPDF('RELATÓRIO DE ENTRADAS (NF / DANFE)',filtros,
     `<table><thead><tr><th>Data</th><th>Bomba</th><th>NF</th><th>Fornecedor</th><th style="text-align:right;">Litros</th><th style="text-align:right;">Valor DANFE</th></tr></thead><tbody>${linhas}</tbody><tfoot><tr><td colspan="4" style="text-align:right;">TOTAIS</td><td style="text-align:right;">${totL.toFixed(1)}L</td><td style="text-align:right;">R$ ${totV.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}</td></tr></tfoot></table>`);
 }
@@ -1333,6 +1344,8 @@ function abrirEntradaDiesel(bombaId){
   document.getElementById('ent-bomba').value=bombaId||'';
   document.getElementById('ent-litros').value='';
   document.getElementById('ent-nf').value='';
+  document.getElementById('ent-pedido').value='';
+  _entArqsNovos=[];_entArqsExist=[];entPintarArqs();
   document.getElementById('ent-valor').value='';
   document.getElementById('ent-valor-litro').value='';
   document.getElementById('ent-forn').value='';
@@ -1340,14 +1353,83 @@ function abrirEntradaDiesel(bombaId){
   document.getElementById('ent-obs').value='';
   document.getElementById('ent-error').classList.add('hidden');
   document.getElementById('ent-preview').classList.add('hidden');
+  entStatusCusto();
   document.getElementById('m-entrada').classList.remove('hidden');
 }
 function abrirEntradaDieselBomba(id){abrirEntradaDiesel(id);}
 
+/* ── NF da entrada de diesel (09/12): anexo PDF/XML + pedido × NF ───────────────
+   Sem NF (só pedido) o custo do lote fica 🟡 provisório na precificação; quando a
+   NF chegar, edita a entrada, põe o nº (ou anexa o XML) e o custo vira 🟢 definitivo. */
+const _eEsc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const _BX='grid-column:1/-1;font-size:12px;border-radius:8px;padding:8px 10px;';
+let _entArqsNovos=[],_entArqsExist=[];
+function entStatusCusto(){
+  const box=document.getElementById('ent-status-custo');if(!box)return;
+  const nf=(document.getElementById('ent-nf').value||'').trim(),ped=(document.getElementById('ent-pedido').value||'').trim();
+  const vl=parseFloat(document.getElementById('ent-valor-litro').value)||0;
+  const nfOk=nf&&!/^[0.\s-]*$/.test(nf);
+  if(nfOk&&vl>0){box.style.cssText=_BX+'background:#f0fdf4;color:#166534;border:1px solid #bbf7d0;';box.innerHTML='🟢 Custo <strong>definitivo</strong> — NF '+_eEsc(nf)+' a R$ '+vl.toLocaleString('pt-BR',{minimumFractionDigits:3})+'/L';}
+  else if(ped||vl>0){box.style.cssText=_BX+'background:#fffbeb;color:#92400e;border:1px solid #fde68a;';box.innerHTML='🟡 Custo <strong>provisório</strong>'+(ped?' (pedido '+_eEsc(ped)+')':'')+(vl>0?'':' — sem preço: usa o preço da bomba')+'. Quando a NF chegar, edite esta entrada e coloque o nº da NF.';}
+  else{box.style.cssText=_BX+'background:#f1f5f9;color:#64748b;border:1px solid #e2e8f0;';box.innerHTML='Informe o Nº da NF, ou o Nº do pedido se a nota ainda não chegou.';}
+}
+function entPintarArqs(){
+  const el=document.getElementById('ent-arq-lista');if(!el)return;
+  const chip=(nome,tipo,onRm,onVer)=>`<span style="display:inline-flex;align-items:center;gap:4px;background:#fff;border:1px solid #cbd5e1;border-radius:14px;padding:2px 8px;font-size:11px;">${tipo==='xml'?'🧾':'📄'} ${onVer?`<a href="javascript:void 0" onclick="${onVer}">${_eEsc(nome)}</a>`:_eEsc(nome)} <button type="button" onclick="${onRm}" style="border:0;background:none;color:#dc2626;cursor:pointer;font-size:12px;">✕</button></span>`;
+  el.innerHTML=_entArqsExist.map((a,i)=>chip(a.nome||'nota',a.tipo,`_entArqsExist.splice(${i},1);entPintarArqs()`,`entAbrirArq('${String(a.path).replace(/'/g,"\\'")}')`)).join('')
+    +_entArqsNovos.map((f,i)=>chip(f.name||'nota',/\.xml$/i.test(f.name||'')?'xml':'pdf',`_entArqsNovos.splice(${i},1);entPintarArqs()`,null)).join('');
+}
+async function entAnexar(files){
+  for(const f of Array.from(files||[])){
+    _entArqsNovos.push(f);
+    if(/\.xml$/i.test(f.name||'')||/xml/.test(f.type||'')){
+      try{entLerXml(await f.text());}catch(e){toast('Não consegui ler o XML: '+e.message,'warning');}
+    }
+  }
+  entPintarArqs();
+}
+function entLerXml(txt){
+  const x=new DOMParser().parseFromString(txt,'text/xml');
+  const g=(n,raiz)=>{const el=(raiz||x).getElementsByTagName(n)[0];return el?el.textContent.trim():'';};
+  if(!g('nNF')){toast('XML sem número de nota (não é NF-e?)','warning');return;}
+  const emit=x.getElementsByTagName('emit')[0];
+  const set=(id,v)=>{if(v!==''&&v!=null)document.getElementById(id).value=v;};
+  set('ent-nf',g('nNF'));
+  if(emit)set('ent-forn',g('xNome',emit));
+  let litros=0;
+  Array.from(x.getElementsByTagName('det')).forEach(d=>{
+    const un=g('uCom',d).toUpperCase(),prod=g('xProd',d).toUpperCase();
+    if(/^L|LT|LITRO/.test(un)||/DIESEL|S10|S500|OLEO/.test(prod))litros+=parseFloat(g('qCom',d))||0;
+  });
+  if(litros>0)set('ent-litros',+litros.toFixed(3));
+  const vnf=parseFloat(g('vNF'));if(vnf>0)set('ent-valor',vnf.toFixed(2));
+  document.getElementById('ent-valor-litro').value='';_calcVL();entStatusCusto();
+  toast('XML lido: NF '+g('nNF')+(litros>0?' · '+litros.toLocaleString('pt-BR')+' L':'')+(vnf>0?' · R$ '+vnf.toLocaleString('pt-BR',{minimumFractionDigits:2}):''),'success');
+}
+async function entSubirArquivos(id){
+  if(!id)return;
+  const arqs=_entArqsExist.slice();
+  for(const f of _entArqsNovos){
+    const nome=String(f.name||'nota').replace(/[^\w.\-]+/g,'_');
+    const path='notas/diesel/'+id+'/'+Date.now()+'_'+nome;
+    const up=await _supabase.storage.from('documentos').upload(path,f,{upsert:false,contentType:f.type||(/\.xml$/i.test(nome)?'text/xml':undefined)});
+    if(up.error){toast('A entrada foi salva, mas o arquivo "'+(f.name||'')+'" não subiu: '+up.error.message,'warning');continue;}
+    arqs.push({path,nome:f.name||'nota',tipo:/\.xml$/i.test(nome)?'xml':(String(f.type||'').startsWith('image/')?'imagem':'pdf')});
+  }
+  const antes=JSON.stringify(((_entradas.find(e=>e.id===id)||{}).arquivos)||[]);
+  if(JSON.stringify(arqs)!==antes)await db(_supabase.from('abastecimento_entradas').update({arquivos:arqs}).eq('id',id),'anexar a nota');
+  _entArqsNovos=[];
+}
+async function entAbrirArq(path){
+  const{data,error}=await _supabase.storage.from('documentos').createSignedUrl(path,600);
+  if(error||!data){toast('Não consegui abrir o arquivo: '+(error?error.message:''),'danger');return;}
+  window.open(data.signedUrl,'_blank');
+}
 function _calcVL(){
   const l=parseFloat(document.getElementById('ent-litros').value);
   const v=parseFloat(document.getElementById('ent-valor').value);
   if(l>0&&v>0)document.getElementById('ent-valor-litro').value=(v/l).toFixed(4);
+  if(typeof entStatusCusto==='function')entStatusCusto();
 }
 function editarEntrada(id){
   const e=_entradas.find(x=>x.id===id);if(!e)return;
@@ -1356,6 +1438,8 @@ function editarEntrada(id){
   document.getElementById('ent-bomba').value=e.bomba_id||'';
   document.getElementById('ent-litros').value=e.litros||'';
   document.getElementById('ent-nf').value=e.nf||'';
+  document.getElementById('ent-pedido').value=e.pedido_numero||'';
+  _entArqsNovos=[];_entArqsExist=Array.isArray(e.arquivos)?e.arquivos.slice():[];entPintarArqs();
   document.getElementById('ent-valor').value=e.valor_danfe||'';
   document.getElementById('ent-valor-litro').value=e.valor_litro||'';
   document.getElementById('ent-forn').value=e.fornecedor||'';
@@ -1363,6 +1447,7 @@ function editarEntrada(id){
   document.getElementById('ent-obs').value=e.obs||'';
   const errEl=document.getElementById('ent-error');if(errEl)errEl.classList.add('hidden');
   const prev=document.getElementById('ent-preview');if(prev)prev.classList.add('hidden');
+  entStatusCusto();
   document.getElementById('m-entrada').classList.remove('hidden');
 }
 async function salvarEntrada(){
@@ -1382,11 +1467,13 @@ async function salvarEntrada(){
   const vDanfe=parseFloat(document.getElementById('ent-valor').value)||null;
   const vLitro=parseFloat(document.getElementById('ent-valor-litro').value)||(vDanfe&&litros?+(vDanfe/litros).toFixed(4):null);
   const dados={bomba_id:bomba,data,litros,nf:document.getElementById('ent-nf').value.trim()||null,
+    pedido_numero:document.getElementById('ent-pedido').value.trim()||null,
     fornecedor:document.getElementById('ent-forn').value.trim()||null,
     valor_danfe:vDanfe,valor_litro:vLitro,
     responsavel:document.getElementById('ent-resp').value.trim()||null,
     obs:document.getElementById('ent-obs').value.trim()||null};
   const strip=d=>{const q={...d};delete q.valor_danfe;delete q.valor_litro;return q;};
+  if(!dados.nf&&!dados.pedido_numero){errEl.textContent='Informe o Nº da NF ou, se ela ainda não chegou, o Nº do pedido.';errEl.classList.remove('hidden');return;}
   // O preço da bomba acompanha a nota mais recente. Sem isso, o cadastro ficava
   // com o preço antigo e a tela mostrava um R$/L que já não existia.
   const atualizarPrecoBomba=async()=>{
@@ -1404,6 +1491,7 @@ async function salvarEntrada(){
     if(_editEntId){
       const{error}=await db(_supabase.from('abastecimento_entradas').update(dados).eq('id',_editEntId),'atualizar entrada');
       if(error)throw error;
+      await entSubirArquivos(_editEntId);
       // Ajustar a bomba SEM re-registrar: só pela diferença de litros
       if(antiga && antiga.bomba_id===bomba){
         const delta=litros-(parseFloat(antiga.litros)||0);
@@ -1418,8 +1506,9 @@ async function salvarEntrada(){
         if(bombaObj){const nv=Math.min(bombaObj.capacidade_litros,(bombaObj.litros_atual||0)+litros);await _supabase.from('abastecimento_bombas').update({litros_atual:nv}).eq('id',bomba);bombaObj.litros_atual=nv;}
       }
     }else{
-      const{error}=await db(_supabase.from('abastecimento_entradas').insert(dados),'salvar entrada');
+      const{data:novo,error}=await db(_supabase.from('abastecimento_entradas').insert(dados).select('id').single(),'salvar entrada');
       if(error)throw error;
+      if(novo&&novo.id)await entSubirArquivos(novo.id);
       if(bombaObj){const nv=Math.min(bombaObj.capacidade_litros,(bombaObj.litros_atual||0)+litros);await _supabase.from('abastecimento_bombas').update({litros_atual:nv}).eq('id',bomba);bombaObj.litros_atual=nv;}
     }
     toast(_editEntId?'✅ Entrada atualizada!':'✅ Entrada de diesel registrada!','success');closeModal('m-entrada');
@@ -1781,7 +1870,7 @@ function imprimirRelatorioGeral(){
 
   <h2>📥 Entradas de Diesel${ents.length?' ('+ents.length+')':''}</h2>
   <table><thead><tr><th>Data</th><th>NF</th><th>Fornecedor</th><th>Bomba</th><th class="r">Litros</th></tr></thead><tbody>
-  ${ents.length?ents.map(e=>{const b=pump(e.bomba_id);return`<tr><td>${fmt(e.data)}</td><td>${e.nf||'—'}</td><td>${e.fornecedor||'—'}</td><td>${b&&b.nome||'—'}</td><td class="r" style="font-weight:700;">${L(e.litros)}</td></tr>`;}).join(''):'<tr><td colspan="5" style="color:#94a3b8;">Sem entradas no período.</td></tr>'}
+  ${ents.length?ents.map(e=>{const b=pump(e.bomba_id);return`<tr><td>${fmt(e.data)}</td><td>${e.nf||(e.pedido_numero?'Pedido '+e.pedido_numero+' (sem NF)':'—')}</td><td>${e.fornecedor||'—'}</td><td>${b&&b.nome||'—'}</td><td class="r" style="font-weight:700;">${L(e.litros)}</td></tr>`;}).join(''):'<tr><td colspan="5" style="color:#94a3b8;">Sem entradas no período.</td></tr>'}
   </tbody>${ents.length?`<tfoot><tr><td colspan="4" class="r">TOTAL</td><td class="r">${L(totalEntrada)}</td></tr></tfoot>`:''}</table>
 
   <h2>🚛 Consumo por Veículo</h2>

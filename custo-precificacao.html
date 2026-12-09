@@ -3240,7 +3240,10 @@ async function carregarRealizado(forcar) {
       r.naturezas = nats && !nats.error ? (nats.data || []) : [];
       r.mapaNatureza = mapa && !mapa.error ? (mapa.data || []) : [];
       r.fechLenha = fech && !fech.error ? (fech.data || []) : [];
-    } catch (e) { r.entradasNF = []; r.fechLenha = []; }
+      /* (09/12) entradas de diesel do mês (abastecimento.html) — NF/pedido e anexos */
+      const ed = await _supabase.from('abastecimento_entradas').select('id,data,litros,nf,pedido_numero,fornecedor,valor_danfe,valor_litro,arquivos,bomba_id,abastecimento_bombas(nome)').gte('data', per.ini).lte('data', per.fim).order('data');
+      r.entradasDiesel = ed && !ed.error ? (ed.data || []) : [];
+    } catch (e) { r.entradasNF = r.entradasNF || []; r.fechLenha = r.fechLenha || []; r.entradasDiesel = []; }
     r.ops = prod.data || [];
     const nomeInsumo = {}; (insu.data || []).forEach((i) => { nomeInsumo[i.id] = i; });
     const linhaDaOp = {}; r.ops.forEach((o) => { if (o.op_numero) linhaDaOp[o.op_numero] = o.linha; });
@@ -3512,7 +3515,7 @@ function _realCompartDoItem(item, real, rPlan, prodReal) {
       .map((l) => `${fmtNum(l.qtd, 2)} ${un0} × ${fmtBRL(l.cu)} (${l.tipo === 'saldo_inicial' ? 'saldo inicial' : l.tipo === 'sem_lote' ? 'SEM LOTE' : 'lote ' + _fmtDataCurta(String(l.data)) + (l.forn ? ' ' + l.forn : '')}${l.st === 'definitivo' ? ' 🟢' : ' 🟡'})`).join(' + ');
     const obsPorLinha = {};
     Object.entries(porLinha).forEach(([ln, o]) => { obsPorLinha[ln] = `FIFO por lote · ${fmtNum(o.qtd, 2)} ${un0} desta linha = ${fmtBRL(o.valor)}`; });
-    return { porLinha, total: { qtd: q, valor: v }, origem: REAL_ORIGEM.AUTO, unidade: un0, obsPorLinha, tipoLanc: 'fifo', lancs: doFifo,
+    return { porLinha, total: { qtd: q, valor: v }, origem: REAL_ORIGEM.AUTO, unidade: un0, obsPorLinha, tipoLanc: 'fifo', lancs: doFifo, rateio: tonPorLinhaReal, tonTotal: tonTotalReal,
              obs: `FIFO por lote: ${lotesTxt}${nProv ? ` · 🟡 ${fmtBRL(vProv)} ainda provisório (sem fechamento)` : ' · todo definitivo'}` };
   }
 
@@ -5007,11 +5010,15 @@ function _capTelaInsumo(nav) {
         <td class="cp-num"><strong>${fmtBRL(c.qtd * c.custoUnit)}</strong></td></tr>`).join('')}
         <tr style="font-weight:800;background:#f8fafc;"><td colspan="4">Total (${ls.length} lançamento(s))</td><td class="cp-num">${_fmtQ(ls.reduce((a, c) => a + c.qtd, 0), un)}</td><td></td><td></td><td class="cp-num">${fmtBRL(ls.reduce((a, c) => a + c.qtd * c.custoUnit, 0))}</td></tr></tbody></table></div>` : '<p class="cp-ajuda">Nenhum lançamento neste recorte.</p>';
   } else if (tl === 'fifo') {
-    const ls = filtraLinha(reg.lancs || []).slice().sort((a, b) => String(a.data).localeCompare(String(b.data)));
+    /* sem linha (diesel, EPI de portaria…) = dividido pela tonelagem: numa linha, entra a fatia dela */
+    const frF = (c) => escopo === '__TOTAL__' ? 1 : (c.linha ? (c.linha === escopo ? 1 : 0) : (reg.tonTotal > 0 ? (reg.rateio[escopo] || 0) / reg.tonTotal : 0));
+    const ls = (reg.lancs || []).filter((c) => frF(c) > 0).map((c) => { const f = frF(c); return f === 1 ? c : { ...c, qtd: (Number(c.qtd) || 0) * f, valor: (Number(c.valor) || 0) * f, _fr: f }; })
+      .sort((a, b) => String(a.data).localeCompare(String(b.data)));
+    if (escopo !== '__TOTAL__' && ls.some((c) => c._fr)) lancHtml += `<p class="cp-ajuda">Lançamentos sem linha (ex.: abastecimento de diesel) entram aqui pela fatia desta linha na tonelagem produzida: <strong>${fmtPct(reg.tonTotal > 0 ? (reg.rateio[escopo] || 0) / reg.tonTotal : 0, 2)}</strong>.</p>`;
     ls.forEach((c) => { porDia[c.data] = (porDia[c.data] || 0) + (Number(c.valor) || 0); });
     const porLote = {};
     ls.forEach((c) => { const q = porLote[c.lote_id] = porLote[c.lote_id] || { c, qtd: 0, valor: 0 }; q.qtd += Number(c.qtd) || 0; q.valor += Number(c.valor) || 0; });
-    const nomeLote = (c) => c.lote_tipo === 'saldo_inicial' ? 'Saldo inicial ' + _fmtDataCurta(String(c.lote_data)) : c.lote_tipo === 'sem_lote' ? 'SEM LOTE (faltou saldo)' : `Lote ${_fmtDataCurta(String(c.lote_data))} · ${esc(c.fornecedor || '')} · ${esc(c.documento || '')}`;
+    const nomeLote = (c) => c.lote_tipo === 'saldo_inicial' ? (c.modulo === 'diesel' ? `Saldo 30/11 · ${esc(c.item_nome || '')} · entrada ${_fmtDataCurta(String(c.lote_data))} · ${esc(c.documento || '')}` : 'Saldo inicial ' + _fmtDataCurta(String(c.lote_data))) : c.lote_tipo === 'sem_lote' ? 'SEM LOTE (faltou saldo)' : `Lote ${_fmtDataCurta(String(c.lote_data))} · ${esc(c.fornecedor || '')} · ${esc(c.documento || '')}`;
     const st = (c) => c.custo_status === 'definitivo' ? '🟢 definitivo' : '🟡 provisório';
     lancHtml += _capH4('Lotes consumidos', 'clique num lote para ver tudo dele') + `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Lote</th><th>Custo</th><th>De onde vem o custo</th><th class="cp-num">Qtd usada</th><th class="cp-num">R$/un</th><th class="cp-num">Valor</th></tr></thead>
       <tbody>${Object.values(porLote).map(({ c, qtd, valor }) => `<tr style="cursor:pointer;" onclick="capIr('lote','${_capEsc(c.lote_id)}')"><td><strong class="cp-cap-lnk">${nomeLote(c)}</strong></td><td>${st(c)}</td><td class="cp-muted">${esc(c.custo_fonte || '')}</td>
@@ -5019,8 +5026,8 @@ function _capTelaInsumo(nav) {
       + _capH4('Cada baixa', '') + `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Dia</th><th>Linha</th><th>Origem</th><th>Lote</th><th class="cp-num">Qtd</th><th class="cp-num">R$/un</th><th class="cp-num">Valor</th></tr></thead>
       <tbody>${ls.map((c) => {
         const opm = /OP-[A-Z]+-\d{8}-\d+/.exec(c.obs || '');
-        return `<tr><td style="white-space:nowrap;">${_fmtDataCurta(c.data)} <span class="cp-muted">${_capDiaSem(c.data).slice(0, 3)}</span></td><td>${esc(c.linha || '—')}</td>
-        <td>${opm ? `<a href="javascript:void 0" class="cp-cap-lnk" style="font-family:monospace;font-size:11px;" onclick="capIr('op','${_capEsc(opm[0])}')">${esc(opm[0])}</a>` : `<span>${/perda/i.test(c.obs || '') ? 'Perda' : (Number(c.qtd) < 0 ? 'Ajuste de estoque' : 'Consumo do dia')} <span class="cp-muted">(sem OP)</span></span>`}</td>
+        return `<tr><td style="white-space:nowrap;">${_fmtDataCurta(c.data)} <span class="cp-muted">${_capDiaSem(c.data).slice(0, 3)}</span></td><td>${c.linha ? esc(c.linha) : `<span class="cp-muted">rateado${c._fr ? ' ' + fmtPct(c._fr, 1) : ''}</span>`}</td>
+        <td>${c.modulo === 'diesel' ? `⛽ ${esc(c.obs || 'abastecimento')}` : opm ? `<a href="javascript:void 0" class="cp-cap-lnk" style="font-family:monospace;font-size:11px;" onclick="capIr('op','${_capEsc(opm[0])}')">${esc(opm[0])}</a>` : `<span>${/perda/i.test(c.obs || '') ? 'Perda' : (Number(c.qtd) < 0 ? 'Ajuste de estoque' : 'Consumo do dia')} <span class="cp-muted">(sem OP)</span></span>`}</td>
         <td><a href="javascript:void 0" class="cp-cap-lnk" onclick="capIr('lote','${_capEsc(c.lote_id)}')">${nomeLote(c)}</a> ${c.custo_status === 'definitivo' ? '🟢' : '🟡'}</td>
         <td class="cp-num">${fmtNum(Number(c.qtd) || 0, 2)}</td><td class="cp-num">${fmtBRL(Number(c.custo_unit) || 0)}</td><td class="cp-num"><strong>${fmtBRL(Number(c.valor) || 0)}</strong></td></tr>`;
       }).join('')}</tbody></table></div>`;
@@ -5066,6 +5073,16 @@ function _capTelaInsumo(nav) {
     .filter((e) => escopo === '__TOTAL__' || !e.linha || e.linha === escopo)
     .sort((a, b) => String(a.data).localeCompare(String(b.data)));
   const fechs = id === 'lenha' ? ((state._real || {}).fechLenha || []).filter((f) => f.status !== 'cancelado') : [];
+  /* diesel: as entradas vêm do abastecimento.html (bomba), não da Entrada por NF */
+  if (id === 'diesel' || id === 'dieselterc') {
+    ((state._real || {}).entradasDiesel || []).forEach((e) => {
+      const l = Number(e.litros) || 0, vl = Number(e.valor_litro) || (l > 0 && Number(e.valor_danfe) > 0 ? Number(e.valor_danfe) / l : 0);
+      entradas.push({ data: e.data, nf_id: 'd' + e.id, nf_numero: e.nf || ('🟡 pedido ' + (e.pedido_numero || 's/ nº')), arquivos: e.arquivos || [], fornecedor_nome: e.fornecedor || '',
+        texto_nota: 'Diesel — ' + ((e.abastecimento_bombas || {}).nome || 'bomba'), nome: 'Diesel — ' + ((e.abastecimento_bombas || {}).nome || 'bomba'), qtd: l, unidade: 'L',
+        valor: Number(e.valor_danfe) || l * vl, destino: 'estoque', pedidos: e.pedido_numero || '' });
+    });
+    entradas.sort((a, b) => String(a.data).localeCompare(String(b.data)));
+  }
   let entradasHtml = '';
   if (entradas.length || fechs.length) {
     const totEnt = entradas.reduce((a, e) => a + (Number(e.valor) || 0), 0) + fechs.reduce((a, f) => a + (Number(f.valor_total) || 0), 0);
