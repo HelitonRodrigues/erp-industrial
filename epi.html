@@ -159,6 +159,7 @@
   <div style="display:flex;border-bottom:2px solid #e2e8f0;margin-bottom:20px;">
     <button class="tab-btn active" id="tab-btn-fichas" onclick="switchEpiTab('tab-fichas')">📋 Fichas por Funcionário</button>
     <button class="tab-btn" id="tab-btn-cadastro" onclick="switchEpiTab('tab-cadastro')">📦 Cadastro de EPIs</button>
+    <button class="tab-btn" id="tab-btn-mov" onclick="switchEpiTab('tab-mov')">📊 Movimentação</button>
     <button class="tab-btn" id="tab-btn-alertas" onclick="switchEpiTab('tab-alertas')">⚠️ Painel de Alertas</button>
     <button class="tab-btn" id="tab-btn-treinamentos" onclick="switchEpiTab('tab-treinamentos')">🎓 Treinamentos</button>
     <button class="tab-btn" id="tab-btn-inativos" onclick="switchEpiTab('tab-inativos')">⚫ Inativos</button>
@@ -185,6 +186,36 @@
     </div>
     <div id="epi-card-grid" class="epi-card-grid"></div>
     <div id="epis-empty" class="empty-state hidden"><div class="empty-icon">📦</div><h3>Nenhum EPI cadastrado</h3></div>
+  </div>
+
+  <!-- TAB MOVIMENTAÇÃO (etapa 7 do custo) -->
+  <div id="tab-mov" style="display:none;">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
+      <select id="mov-epi" class="form-input" style="min-width:240px;max-width:360px;" onchange="renderMovEpi()"><option value="">Todos os EPIs</option></select>
+      <input id="mov-ini" type="date" class="form-input" style="width:160px;" onchange="renderMovEpi()">
+      <input id="mov-fim" type="date" class="form-input" style="width:160px;" onchange="renderMovEpi()">
+      <div style="flex:1;"></div>
+      <button class="btn btn-secondary" onclick="abrirAjusteEpi('descarte')">🗑️ Descarte</button>
+      <button class="btn btn-secondary" onclick="abrirAjusteEpi('ajuste')">± Ajuste de estoque</button>
+      <button class="btn btn-secondary" onclick="carregarMovEpi()">🔄 Atualizar</button>
+    </div>
+    <div id="mov-kpis" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:14px;"></div>
+    <div class="card" style="margin-bottom:14px;"><h3 style="margin:0 0 8px;font-size:14px;color:var(--primary);">📦 Estoque e custo por EPI <span style="font-weight:500;color:#64748b;font-size:12px;">— valor pelos lotes (FIFO): o mais antigo sai primeiro</span></h3><div id="mov-estoque" style="overflow-x:auto;"></div></div>
+    <div class="card"><h3 style="margin:0 0 8px;font-size:14px;color:var(--primary);">🔁 Movimentação</h3><div id="mov-lista" style="overflow-x:auto;"></div></div>
+  </div>
+  <div id="m-ajuste-epi" class="modal-overlay hidden" onclick="if(event.target===this)closeModal('m-ajuste-epi')" style="z-index:10080;">
+    <div class="modal" style="max-width:520px;">
+      <div class="modal-header"><div class="modal-title" id="aj-tit">Ajuste de estoque</div><button class="modal-close" onclick="closeModal('m-ajuste-epi')">✕</button></div>
+      <div class="form-group"><label class="form-label">EPI *</label><select id="aj-epi" class="form-input"></select></div>
+      <div id="aj-tipo-wrap" class="form-group"><label class="form-label">Tipo *</label>
+        <select id="aj-tipo" class="form-input"><option value="ajuste_mais">➕ Achou a mais na contagem</option><option value="ajuste_menos">➖ Faltou na contagem</option></select></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="form-group"><label class="form-label">Quantidade *</label><input id="aj-qtd" type="number" min="0" step="1" class="form-input"></div>
+        <div class="form-group"><label class="form-label">Data *</label><input id="aj-data" type="date" class="form-input"></div>
+      </div>
+      <div class="form-group"><label class="form-label">Motivo *</label><input id="aj-motivo" class="form-input" placeholder="Ex.: rasgado, vencido, contagem do inventário…"></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;"><button class="btn btn-secondary" onclick="closeModal('m-ajuste-epi')">Cancelar</button><button class="btn btn-primary" id="aj-btn" onclick="salvarAjusteEpi()">Salvar</button></div>
+    </div>
   </div>
 
   <!-- TAB ALERTAS -->
@@ -2632,10 +2663,95 @@ function imprimirRelatorioAlertas(){
 /* ================================================================
    SWITCH TABS
 ================================================================ */
+/* ================================================================
+   MOVIMENTAÇÃO (etapa 7 do custo) — entradas, entregas, descartes e
+   ajustes num lugar só, com o valor do estoque pelos lotes (FIFO da
+   migration 209). Descarte/ajuste grava em epi_ajustes e corrige o
+   estoque_atual; o custo do lote sai sozinho pelo trigger.
+================================================================ */
+let _movEntradas=[], _movAjustes=[], _movLotes=[];
+const _movBRL=v=>(Number(v)||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+const _movDt=d=>d?String(d).slice(8,10)+'/'+String(d).slice(5,7)+'/'+String(d).slice(0,4):'—';
+async function carregarMovEpi(){
+  const sel=document.getElementById('mov-epi');
+  if(sel&&sel.options.length<=1)sel.innerHTML='<option value="">Todos os EPIs</option>'+(_epis||[]).map(e=>`<option value="${e.id}">${e.nome}${e.ca?' · CA '+e.ca:''}</option>`).join('');
+  const hoje=new Date(), ini=document.getElementById('mov-ini'), fim=document.getElementById('mov-fim');
+  if(ini&&!ini.value)ini.value=new Date(hoje.getFullYear(),hoje.getMonth(),1).toISOString().slice(0,10);
+  if(fim&&!fim.value)fim.value=hoje.toISOString().slice(0,10);
+  const safe=async q=>{try{const r=await q;return r.error?[]:(r.data||[]);}catch(e){return[];}};
+  [_movEntradas,_movAjustes,_movLotes]=await Promise.all([
+    safe(_supabase.from('epi_entradas').select('*').order('data_entrada',{ascending:false})),
+    safe(_supabase.from('epi_ajustes').select('*').order('data',{ascending:false})),
+    safe(_supabase.from('estoque_lotes').select('item_chave,tipo,data_entrada,qtd_inicial,saldo,custo_unit,custo_status,custo_fonte,documento,fornecedor').eq('modulo','epi').order('data_entrada')),
+  ]);
+  renderMovEpi();
+}
+function renderMovEpi(){
+  const epiSel=(document.getElementById('mov-epi')||{}).value||'';
+  const ini=(document.getElementById('mov-ini')||{}).value||'0000', fim=(document.getElementById('mov-fim')||{}).value||'9999';
+  const nomeEpi=id=>((_epis||[]).find(e=>e.id===id)||{}).nome||'EPI removido';
+  const nomeFunc=id=>((_funcionariosTodos||_funcionarios||[]).find(f=>f.id===id)||(_funcionarios||[]).find(f=>f.id===id)||{}).nome||'—';
+  const ok=(id,d)=>(!epiSel||id===epiSel)&&String(d||'')>=ini&&String(d||'').slice(0,10)<=fim;
+  const mov=[];
+  (_movEntradas||[]).filter(x=>ok(x.epi_id,x.data_entrada)).forEach(x=>mov.push({d:x.data_entrada,tipo:'📥 Entrada',cor:'#15803d',epi:x.epi_id,q:+x.quantidade,quem:x.fornecedor||'',doc:x.nota_fiscal?'NF '+x.nota_fiscal:'',obs:x.obs||'',vu:x.custo_unitario}));
+  (_entregas||[]).filter(x=>ok(x.epi_id,x.data_entrega)).forEach(x=>mov.push({d:x.data_entrega,tipo:x.devolvido_em?'↩️ Entrega devolvida':'👷 Entrega',cor:x.devolvido_em?'#64748b':'#b45309',epi:x.epi_id,q:-(+x.quantidade||0),quem:nomeFunc(x.funcionario_id),doc:x.tamanho?'tam. '+x.tamanho:'',obs:x.motivo_troca||x.devolucao_motivo||''}));
+  (_movAjustes||[]).filter(x=>ok(x.epi_id,x.data)).forEach(x=>mov.push({d:x.data,tipo:x.tipo==='descarte'?'🗑️ Descarte':x.tipo==='ajuste_mais'?'➕ Ajuste (a mais)':'➖ Ajuste (faltou)',cor:x.tipo==='ajuste_mais'?'#15803d':'#dc2626',epi:x.epi_id,q:x.tipo==='ajuste_mais'?+x.quantidade:-(+x.quantidade),quem:x.responsavel||'',doc:'',obs:x.motivo||''}));
+  mov.sort((a,b)=>String(b.d).localeCompare(String(a.d)));
+  // estoque/valor por EPI pelos lotes
+  const porEpi={};
+  (_movLotes||[]).forEach(l=>{if(Number(l.saldo)<=0)return;const q=porEpi[l.item_chave]=porEpi[l.item_chave]||{saldo:0,valor:0,lotes:[],semCusto:false};q.saldo+=+l.saldo;q.valor+=(+l.saldo)*(+l.custo_unit||0);if(!(+l.custo_unit))q.semCusto=true;q.lotes.push(l);});
+  const lista=(_epis||[]).filter(e=>!epiSel||e.id===epiSel).filter(e=>(+e.estoque_atual)>0||porEpi[e.id]);
+  const valorTot=Object.values(porEpi).reduce((a,x)=>a+x.valor,0);
+  const sai=mov.filter(m=>m.tipo==='👷 Entrega').reduce((a,m)=>a-m.q,0), ent=mov.filter(m=>m.tipo==='📥 Entrada').reduce((a,m)=>a+m.q,0), desc=mov.filter(m=>m.tipo==='🗑️ Descarte').reduce((a,m)=>a-m.q,0);
+  const kpi=(r,v,s)=>`<div style="background:#fff;border:1.5px solid #e2e8f0;border-radius:12px;padding:10px 12px;"><div style="font-size:10.5px;color:#64748b;font-weight:700;text-transform:uppercase;">${r}</div><div style="font-size:20px;font-weight:900;color:var(--primary);">${v}</div><div style="font-size:11px;color:#64748b;">${s||''}</div></div>`;
+  document.getElementById('mov-kpis').innerHTML=kpi('Valor em estoque',_movBRL(valorTot),'pelos lotes')+kpi('Entradas no período',ent,'unidades')+kpi('Entregas no período',sai,'unidades')+kpi('Descartes no período',desc,'unidades')+kpi('EPIs sem custo',lista.filter(e=>!(+e.custo_unitario)).length,'cadastre o custo para valer no custo');
+  document.getElementById('mov-estoque').innerHTML=lista.length?`<table class="data-table" style="width:100%;font-size:12.5px;"><thead><tr><th>EPI</th><th style="text-align:right;">Estoque (tela)</th><th style="text-align:right;">Em lotes</th><th style="text-align:right;">Custo médio</th><th style="text-align:right;">Valor</th><th>Lotes (mais antigo primeiro)</th></tr></thead><tbody>${lista.map(e=>{const p=porEpi[e.id]||{saldo:0,valor:0,lotes:[]};const dif=Math.abs((+e.estoque_atual||0)-p.saldo)>0.001;
+    return `<tr><td><strong>${e.nome}</strong>${e.ca?`<div style="font-size:11px;color:#94a3b8;">CA ${e.ca}</div>`:''}</td><td style="text-align:right;">${+e.estoque_atual||0} ${e.unidade||'un'}</td><td style="text-align:right;${dif?'color:#dc2626;font-weight:700;':''}" title="${dif?'Diferente do estoque da tela: algum movimento foi feito antes de 01/12 ou fora do sistema':''}">${p.saldo}</td>
+      <td style="text-align:right;">${p.saldo?_movBRL(p.valor/p.saldo):'—'}</td><td style="text-align:right;font-weight:800;">${_movBRL(p.valor)}${p.semCusto?' <span style="color:#dc2626;font-size:11px;">⚠ lote sem custo</span>':''}</td>
+      <td style="font-size:11px;color:#475569;">${p.lotes.map(l=>`${_movDt(l.data_entrada)} · ${+l.saldo} × ${l.custo_unit?_movBRL(l.custo_unit):'<span style="color:#dc2626;">sem custo</span>'} ${l.custo_status==='definitivo'?'🟢':'🟡'}${l.documento&&l.documento!=='saldo inicial'?' · '+l.documento:''}`).join('<br>')||'—'}</td></tr>`;}).join('')}</tbody></table>`:'<p style="color:#64748b;font-size:13px;">Nenhum EPI em estoque.</p>';
+  document.getElementById('mov-lista').innerHTML=mov.length?`<table class="data-table" style="width:100%;font-size:12.5px;"><thead><tr><th>Data</th><th>Movimento</th><th>EPI</th><th style="text-align:right;">Qtd</th><th>Funcionário / fornecedor</th><th>Documento</th><th>Motivo / obs</th></tr></thead><tbody>${mov.map(m=>`<tr><td style="white-space:nowrap;">${_movDt(m.d)}</td><td style="color:${m.cor};font-weight:700;white-space:nowrap;">${m.tipo}</td><td>${nomeEpi(m.epi)}</td><td style="text-align:right;font-weight:800;color:${m.q>=0?'#15803d':'#dc2626'};">${m.q>0?'+':''}${m.q}</td><td>${m.quem||'—'}</td><td>${m.doc||'—'}</td><td style="color:#64748b;">${m.obs||''}</td></tr>`).join('')}</tbody></table>`:'<p style="color:#64748b;font-size:13px;">Nenhuma movimentação no período.</p>';
+}
+function abrirAjusteEpi(modo){
+  const sel=document.getElementById('aj-epi');
+  sel.innerHTML='<option value="">Selecione…</option>'+(_epis||[]).map(e=>`<option value="${e.id}">${e.nome}${e.ca?' · CA '+e.ca:''} — estoque ${+e.estoque_atual||0}</option>`).join('');
+  const f=document.getElementById('mov-epi');if(f&&f.value)sel.value=f.value;
+  document.getElementById('aj-tit').textContent=modo==='descarte'?'🗑️ Descarte de EPI':'± Ajuste de estoque';
+  document.getElementById('aj-tipo-wrap').style.display=modo==='descarte'?'none':'';
+  document.getElementById('aj-tipo').dataset.modo=modo;
+  document.getElementById('aj-qtd').value='';document.getElementById('aj-motivo').value='';
+  document.getElementById('aj-data').value=new Date().toISOString().slice(0,10);
+  document.getElementById('m-ajuste-epi').classList.remove('hidden');
+}
+async function salvarAjusteEpi(){
+  if(typeof guardAction==='function'&&!guardAction('epi','edit'))return;
+  const modo=document.getElementById('aj-tipo').dataset.modo;
+  const tipo=modo==='descarte'?'descarte':document.getElementById('aj-tipo').value;
+  const epiId=document.getElementById('aj-epi').value, q=parseFloat(document.getElementById('aj-qtd').value)||0;
+  const data=document.getElementById('aj-data').value, motivo=document.getElementById('aj-motivo').value.trim();
+  if(!epiId||q<=0||!data||!motivo){toast('Preencha EPI, quantidade, data e motivo.','warning');return;}
+  const epi=(_epis||[]).find(e=>e.id===epiId);
+  if(tipo!=='ajuste_mais'&&epi&&q>(+epi.estoque_atual||0)){toast(`Só tem ${+epi.estoque_atual||0} em estoque.`,'warning');return;}
+  const btn=document.getElementById('aj-btn');btn.disabled=true;
+  try{
+    const u=(typeof getUser==='function'?getUser():null)||{};
+    const{error}=await db(_supabase.from('epi_ajustes').insert({epi_id:epiId,data,tipo,quantidade:q,motivo,responsavel:u.nome||null}),'gravar ajuste do EPI');
+    if(error)throw error;
+    const novo=Math.max(0,(+epi.estoque_atual||0)+(tipo==='ajuste_mais'?q:-q));
+    await db(_supabase.from('epi_cadastro').update({estoque_atual:novo}).eq('id',epiId),'corrigir estoque do EPI');
+    epi.estoque_atual=novo;
+    try{await addLog('UPDATE','EPI',epiId,`${tipo} de ${q} — ${epi.nome} — ${motivo}`);}catch(e){}
+    toast('✅ '+(tipo==='descarte'?'Descarte':'Ajuste')+' registrado.','success');
+    closeModal('m-ajuste-epi');
+    if(typeof renderCadastro==='function')try{renderCadastro();}catch(e){}
+    await carregarMovEpi();
+  }catch(e){toast('Erro: '+(e.message||e)+' (rodou a migration 209?)','danger');}
+  finally{btn.disabled=false;}
+}
 function switchEpiTab(tab){
-  ['tab-fichas','tab-cadastro','tab-alertas','tab-treinamentos','tab-inativos'].forEach(t=>{
-    document.getElementById(t).style.display = t===tab ? 'block' : 'none';
+  ['tab-fichas','tab-cadastro','tab-mov','tab-alertas','tab-treinamentos','tab-inativos'].forEach(t=>{
+    const el=document.getElementById(t); if(el) el.style.display = t===tab ? 'block' : 'none';
   });
+  if(tab==='tab-mov') carregarMovEpi();
   document.querySelectorAll('.tab-btn').forEach(b=>{
     b.classList.toggle('active', b.getAttribute('onclick')?.includes(tab));
   });

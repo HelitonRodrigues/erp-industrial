@@ -3202,7 +3202,7 @@ async function carregarRealizado(forcar) {
        Opcional — se a view ainda não existir, segue sem ela. */
     try {
       const lotes = await selectTodos(_supabase.from('vw_custo_realizado')
-        .select('id,data,modulo,item_chave,item_nome,unidade,qtd,linha,custo_item,origem_tabela,origem_id,obs,lote_id,lote_tipo,lote_data,custo_unit,custo_status,custo_fonte,fornecedor,documento,valor')
+        .select('id,data,modulo,item_chave,item_nome,unidade,qtd,linha,custo_item,origem_tabela,origem_id,obs,lote_id,lote_tipo,lote_data,custo_unit,custo_status,custo_fonte,fornecedor,documento,valor,funcionario_id')
         .gte('data', per.ini).lte('data', per.fim));
       r.custoLotes = lotes && !lotes.error ? (lotes.data || []) : [];
     } catch (e) { r.custoLotes = []; }
@@ -3445,7 +3445,7 @@ function _realCompartDoItem(item, real, rPlan, prodReal) {
     tonPorLinhaReal[ln] = t; tonTotalReal += t;
   });
 
-  if (!cfg.fonte && !(real.custoNF || []).some((c) => _donoNF(c) === item.id)) return vazio();
+  if (!cfg.fonte && !(real.custoNF || []).some((c) => _donoNF(c) === item.id) && !(real.custoLotes || []).some((c) => c.custo_item === item.id)) return vazio();
 
   if (cfg.fonte === 'tonelagem') {                       // frete
     const rsTon = Number(item.custoPorTonEditado != null ? item.custoPorTonEditado : item.custoPorTon) || 0;
@@ -3464,10 +3464,17 @@ function _realCompartDoItem(item, real, rPlan, prodReal) {
   if (doFifo.length) {
     const porLinha = {}; let q = 0, v = 0, nProv = 0, vProv = 0;
     const porLote = {};
+    /* EPI: a entrega é de um FUNCIONÁRIO — a linha é a do turno em que ele está na
+       equipe deste plano; sem linha (portaria, oficina…) divide pela tonelagem. */
+    const linhaDoFunc = {};
+    (state.blocos || []).forEach((b) => (b.secoes || []).forEach((sc) => (sc.equipe || []).forEach((fid) => { if (!linhaDoFunc[fid]) linhaDoFunc[fid] = b.linhaNome; })));
+    doFifo.forEach((c) => { if (!c.linha && c.funcionario_id && linhaDoFunc[c.funcionario_id]) c.linha = linhaDoFunc[c.funcionario_id]; });
     doFifo.forEach((c) => {
-      const ln = c.linha || '(sem linha)', qq = Number(c.qtd) || 0, vv = Number(c.valor) || 0;
-      porLinha[ln] = porLinha[ln] || { qtd: 0, valor: 0 };
-      porLinha[ln].qtd += qq; porLinha[ln].valor += vv; q += qq; v += vv;
+      const qq = Number(c.qtd) || 0, vv = Number(c.valor) || 0;
+      q += qq; v += vv;
+      if (c.linha) { porLinha[c.linha] = porLinha[c.linha] || { qtd: 0, valor: 0 }; porLinha[c.linha].qtd += qq; porLinha[c.linha].valor += vv; }
+      else if (tonTotalReal > 0) Object.entries(tonPorLinhaReal).forEach(([ln, t]) => { porLinha[ln] = porLinha[ln] || { qtd: 0, valor: 0 }; porLinha[ln].qtd += qq * t / tonTotalReal; porLinha[ln].valor += vv * t / tonTotalReal; });
+      else { porLinha['(sem linha)'] = porLinha['(sem linha)'] || { qtd: 0, valor: 0 }; porLinha['(sem linha)'].qtd += qq; porLinha['(sem linha)'].valor += vv; }
       if (c.custo_status !== 'definitivo') { nProv++; vProv += vv; }
       const k = c.lote_id;
       const pl = porLote[k] = porLote[k] || { qtd: 0, valor: 0, cu: Number(c.custo_unit) || 0, st: c.custo_status, fonte: c.custo_fonte, tipo: c.lote_tipo, data: c.lote_data, forn: c.fornecedor };

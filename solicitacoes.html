@@ -1710,7 +1710,7 @@ async function nfSalvar(){
         if(destino==='estoque'){
           await creditarEstoqueRecebimento({it:cad,insumoId:it.itemId,delta:pt.q,data:N.entrada,valorUnitario:vuNota,pedidoId:pt.l&&pt.l.tipo==='pedido'?pt.l.pedido.id:null,
             obs:'Entrada NF '+N.numero+' — '+(fo?fo.nome:N.forn)+(pt.l?(pt.l.tipo==='pedido'?' · pedido #'+String(pt.l.pedido.numero).padStart(4,'0'):' · sol #'+String(pt.l.sol.numero).padStart(4,'0')):' · avulso'),
-            extra:{nota_fiscal:String(N.numero).trim(),natureza_id:nat?nat.id:null,natureza_nome:nat?nat.nome:null,centro_custo_id:cc?cc.id:null,fornecedor_id:fo?fo.id:null}});
+            extra:{nota_fiscal:String(N.numero).trim(),natureza_id:nat?nat.id:null,natureza_nome:nat?nat.nome:null,centro_custo_id:cc?cc.id:null,fornecedor_id:fo?fo.id:null},fornNome:fo?fo.nome:String(N.forn).trim()});
         }
         if(pt.l){
           let ped=pt.l.tipo==='pedido'?pt.l.pedido:null;
@@ -2447,7 +2447,7 @@ async function salvarNovoItem(){
      · Insumos       → insumos_movimentos (é o ledger que insumos.html soma)
      · EPI           → epi_cadastro.estoque_atual (mesma conta que epi.html faz)
    ═════════════════════════════════════════════════════════════════════════ */
-async function creditarEstoqueRecebimento({it,insumoId,delta,data,valorUnitario,obs,pedidoId,extra}){
+async function creditarEstoqueRecebimento({it,insumoId,delta,data,valorUnitario,obs,pedidoId,extra,fornNome}){
   const d=Number(delta)||0;
   const vu=(valorUnitario==null||valorUnitario==='')?null:Number(valorUnitario);
   const resp=(_user&&(_user.nome||_user.email))||null;
@@ -2487,7 +2487,13 @@ async function creditarEstoqueRecebimento({it,insumoId,delta,data,valorUnitario,
       }catch(e){
         toast('O recebimento foi salvo, mas o estoque do EPI "'+(it.nome||'')+'" não foi atualizado: '+((e&&e.message)||e),'warning');
       }
+      // (09/12) entrada também no histórico do EPI → vira lote com o custo da nota (migration 209)
+      if(d>0){
+        try{await _supabase.from('epi_entradas').insert({epi_id:insumoId,data_entrada:data,quantidade:d,custo_unitario:vu,
+          fornecedor:fornNome||null,nota_fiscal:(extra&&extra.nota_fiscal)||null,obs:obs||null});}catch(e){console.warn('[receb→epi_entradas]',e);}
+      }
     }
+    if(vu!=null){try{await _supabase.from('epi_cadastro').update({custo_unitario:Number(vu.toFixed(4))}).eq('id',insumoId);it.custo_unitario=vu;}catch(e){}}
     return;
   }
 
