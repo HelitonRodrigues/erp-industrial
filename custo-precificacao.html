@@ -2549,7 +2549,7 @@ function render() {
       <button class="btn btn-secondary" onclick="imprimirAbaAtual()">🖨️ Imprimir esta aba</button>`;
   }
   const r = computar(state);
-  app.innerHTML = renderResumoTopo(r) + renderConteudo(r) + renderModalInsumo(r) + renderModalConfirmacao();
+  app.innerHTML = renderResumoTopo(r) + renderConteudo(r) + renderModalInsumo(r) + renderModalConfirmacao() + renderModalCapacidade();
   alinharCabecalhosNumericos(app);
   if (typeof applyPermUI === 'function') applyPermUI();
 }
@@ -3144,7 +3144,7 @@ async function carregarRealizado(forcar) {
   const r = { chave, periodo: per, ops: [], consumo: [], desgaste: [], diesel: [], precoDiesel: 0, erro: null, carregadoEm: new Date().toISOString() };
   try {
     const [prod, mov, insu, desg, padr, abast, entr] = await Promise.all([
-      selectTodos(_supabase.from('producao').select('id,data,linha,turno,op_numero,produtos_op,consumo_lenha,ht,hp,total_sacos').gte('data', per.ini).lte('data', per.fim)),
+      selectTodos(_supabase.from('producao').select('id,data,linha,turno,op_numero,produtos_op,consumo_lenha,ht,hp,total_sacos,encarregado,paradas_op').gte('data', per.ini).lte('data', per.fim)),
       /* (09/12) Consumo de QUALQUER origem: OP + acerto da planilha diária (MANUAL) + perda.
          Antes só lia origem=OP — o stretch, que só entra pela planilha, aparecia R$ 0. */
       selectTodos(_supabase.from('insumos_movimentos').select('insumo_id,data,tipo,quantidade,qtd_teorica,custo_unitario,origem,origem_id,produto,motivo,obs').in('tipo', ['consumo', 'perda']).gte('data', per.ini).lte('data', per.fim)),
@@ -4286,23 +4286,26 @@ function _realCapacidade() {
   (real.ops || []).forEach((o) => {
     const k = (o.linha || '(sem linha)') + '|' + (o.turno || '(sem turno)');
     const x = g[k] = g[k] || { linha: o.linha || '(sem linha)', turno: o.turno || '(sem turno)', dias: {} };
-    const d = x.dias[o.data] = x.dias[o.data] || { ht: 0, hp: 0, ops: 0 };
-    d.ht += Number(o.ht) || 0; d.hp += Number(o.hp) || 0; d.ops += 1;
+    const d = x.dias[o.data] = x.dias[o.data] || { ht: 0, hp: 0, ops: 0, lista: [] };
+    d.ht += Number(o.ht) || 0; d.hp += Number(o.hp) || 0; d.ops += 1; d.lista.push(o);
   });
-  /* Programado: todo dia de trabalho do calendário do plano, até o último dia com OP
-     no mês, para cada turno do plano. Dia útil em que o turno não apontou nada entra
+  /* Programado: todo dia de trabalho do calendário do plano, até o último dia apontado
+     NAQUELE turno em qualquer linha (a planilha do dia D chega no dia seguinte e a
+     madrugada de D+1 fecha o dia D), para cada turno do plano. Dia útil em que o turno não apontou nada entra
      com jornada cheia e zero apontado — a linha parada o dia todo é ociosidade, e sem
      isso ela simplesmente sumia da conta. */
-  const datasOP = (real.ops || []).map((o) => o.data).filter(Boolean).sort();
-  const corte = datasOP.length ? datasOP[datasOP.length - 1] : null;
-  if (corte) {
+  const cortePorTurno = {};
+  (real.ops || []).forEach((o) => { if (o.data && o.turno && !(cortePorTurno[o.turno] >= o.data)) cortePorTurno[o.turno] = o.data; });
+  {
     (state.blocos || []).forEach((b) => (b.secoes || []).forEach((sc) => {
       if (!sc.turnoNome || sc.simuladoDesligado) return;
+      const corte = cortePorTurno[sc.turnoNome];
+      if (!corte) return;
       const k = (b.linhaNome || '(sem nome)') + '|' + sc.turnoNome;
       const x = g[k] = g[k] || { linha: b.linhaNome || '(sem nome)', turno: sc.turnoNome, dias: {} };
       Object.entries(state.calendario || {}).forEach(([data, est]) => {
         if (data > corte || (est !== 'trabalha' && est !== 'domingo-especial')) return;
-        if (!x.dias[data]) x.dias[data] = { ht: 0, hp: 0, ops: 0, semOP: true };
+        if (!x.dias[data]) x.dias[data] = { ht: 0, hp: 0, ops: 0, lista: [], semOP: true };
       });
     }));
   }
@@ -4323,9 +4326,11 @@ function _realCapacidade() {
       x.jornada += jor || 0; x.he += d.he;
       if (oc >= 0.01) x.ociosa += oc;
       if (jor > 0) x.apontJ += apont;   // ocupação só onde havia jornada (domingo/sem cadastro já é hora extra)
+      d.ociosa = oc >= 0.01 ? oc : 0;
       if (d.he > 0.009) x.diasHE.push({ data, apont, jornada: jor, he: d.he, ht: d.ht, hp: d.hp });
     });
     x.apont = x.ht + x.hp;
+    x.turnoCad = turno;
     x.efic = x.apont > 0 ? x.ht / x.apont : null;
     x.ocup = x.jornada > 0 ? x.apontJ / x.jornada : null;
   });
@@ -4342,6 +4347,129 @@ function _listaDiasHE(x) {
       <td class="cp-num">${_fmtH(d.ht)}</td><td class="cp-num">${_fmtH(d.hp)}</td><td class="cp-num">${_fmtH(d.apont)}</td>
       <td class="cp-num" style="color:var(--danger);font-weight:700;">+${_fmtH(d.he)}</td></tr>`).join('')}</tbody></table></details>`;
 }
+/* ── Modal de detalhe da capacidade: clique numa linha da tabela ⏱️ ──────────────
+   chave = 'Linha|Turno', 'Linha|*' (todos os turnos da linha) ou '*|*' (fábrica). */
+function abrirModalCapacidade(chave) { state._capModal = chave; render(); }
+function fecharModalCapacidade() { state._capModal = null; render(); }
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && state && state._capModal) fecharModalCapacidade(); });
+function renderModalCapacidade() {
+  const chave = state._capModal;
+  if (!chave || state.tab !== 'real') return '';
+  const cap = _realCapacidade();
+  if (!cap) return '';
+  const [linha, turno] = chave.split('|');
+  const grupos = Object.values(cap).filter((x) => (linha === '*' || x.linha === linha) && (turno === '*' || x.turno === turno))
+    .sort((a, b) => a.linha.localeCompare(b.linha) || a.turno.localeCompare(b.turno));
+  if (!grupos.length) return '';
+  const varios = grupos.length > 1;
+  const titulo = linha === '*' ? 'Fábrica — todos os turnos' : (turno === '*' ? `${linha} — todos os turnos` : `${linha} · ${turno}`);
+  // plano do turno (eficiência e hora extra/dia)
+  const planDe = (x) => {
+    for (const b of (state.blocos || [])) for (const sc of (b.secoes || [])) {
+      if ((b.linhaNome || '') === x.linha && sc.turnoNome === x.turno) return { efic: (Number(sc.eficiencia) || 0) / 100, he: Number(sc.extras) || 0 };
+    }
+    return null;
+  };
+  let T = { dias: 0, parados: 0, jornada: 0, ht: 0, hp: 0, apont: 0, apontJ: 0, he: 0, hePlan: 0, ociosa: 0 };
+  const paradas = {};   // motivo → { n, h, obs:Set }
+  const linhasDia = [];
+  grupos.forEach((x) => {
+    const pl = planDe(x);
+    T.dias += x.nDias; T.parados += x.diasParados.length; T.jornada += x.jornada; T.ht += x.ht; T.hp += x.hp; T.apont += x.apont; T.apontJ += x.apontJ;
+    T.he += x.he; T.ociosa += x.ociosa; T.hePlan += pl ? pl.he * x.nDias : 0;
+    Object.keys(x.dias).sort().forEach((data) => {
+      const d = x.dias[data];
+      d.lista.forEach((o) => (Array.isArray(o.paradas_op) ? o.paradas_op : []).forEach((pp) => {
+        const m = String(pp.motivo || 'SEM MOTIVO').trim().toUpperCase();
+        const h = Number(pp.duracao_h) || (Number(pp.duracao_min) || 0) / 60;
+        const q = paradas[m] = paradas[m] || { n: 0, h: 0, obs: new Set(), produtivas: 0 };
+        q.n += 1; q.h += h; if (pp.conta_trabalhada) q.produtivas += h;
+        if (pp.obs_parada_item) q.obs.add(String(pp.obs_parada_item).trim());
+      }));
+      linhasDia.push({ x, data, d, pl });
+    });
+  });
+  linhasDia.sort((a, b) => a.data.localeCompare(b.data) || a.x.linha.localeCompare(b.x.linha) || a.x.turno.localeCompare(b.x.turno));
+  const efic = T.apont > 0 ? T.ht / T.apont : null;
+  const ocup = T.jornada > 0 ? T.apontJ / T.jornada : null;
+  const pl1 = !varios ? planDe(grupos[0]) : null;
+  const kpi = (rot, val, sub, cor) => `<div style="background:#f1f5f9;border-radius:10px;padding:8px 10px;min-width:104px;flex:1;">
+      <div style="font-size:10px;color:#64748b;text-transform:uppercase;font-weight:700;">${rot}</div>
+      <div style="font-size:17px;font-weight:800;color:${cor || 'var(--primary)'};font-variant-numeric:tabular-nums;">${val}</div>
+      ${sub ? `<div style="font-size:10.5px;color:#64748b;">${sub}</div>` : ''}</div>`;
+  const kpis = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+    ${kpi('Dias com OP', T.dias, T.parados ? `<span style="color:var(--danger);">+${T.parados} parado(s)</span>` : 'nenhum dia parado')}
+    ${kpi('Jornada', _fmtH(T.jornada), 'programada')}
+    ${kpi('H.T', _fmtH(T.ht), 'trabalhadas')}
+    ${kpi('H.P', _fmtH(T.hp), 'paradas')}
+    ${kpi('Efic. real', efic == null ? '—' : fmtPct(efic, 1), pl1 ? 'plano ' + fmtPct(pl1.efic, 0) : 'H.T ÷ apontado', pl1 && efic != null ? (efic + 1e-9 >= pl1.efic ? 'var(--success)' : 'var(--danger)') : null)}
+    ${kpi('Ocupação', ocup == null ? '—' : fmtPct(ocup, 1), 'apontado ÷ jornada')}
+    ${kpi('H. extra', T.he > 0.009 ? '+' + _fmtH(T.he) : '—', 'programada ' + (T.hePlan > 0.009 ? _fmtH(T.hePlan) : '—'), T.he > T.hePlan + 0.009 ? 'var(--danger)' : null)}
+    ${kpi('Ociosa', T.ociosa > 0.009 ? _fmtH(T.ociosa) : '—', 'jornada sem apontamento', T.ociosa > 0.009 ? '#b45309' : null)}
+  </div>`;
+
+  const situacao = (d) => d.semOP
+    ? '<span class="badge badge-danger" style="font-size:9.5px;">PARADO — sem OP</span>'
+    : (d.jornada === 0 ? '<span class="badge badge-warning" style="font-size:9.5px;">sem expediente</span>' : '<span class="badge badge-success" style="font-size:9.5px;">produziu</span>');
+  const opsHtml = (d) => d.lista.map((o) => {
+    const itens = (Array.isArray(o.produtos_op) ? o.produtos_op : []).map((it) => `${esc(it.produto || it.linha_produto || '?')} <strong>${fmtNum(Number(it.total_sacos) || 0, 0)}</strong>`).join(' · ');
+    const pars = (Array.isArray(o.paradas_op) ? o.paradas_op : []).map((pp) => `<div style="margin-left:10px;color:#9a3412;">⏸ ${esc(pp.h_ini || '')}${pp.h_fim ? '–' + esc(pp.h_fim) : ''} <strong>${esc(pp.motivo || 'sem motivo')}</strong> ${_fmtH(Number(pp.duracao_h) || (Number(pp.duracao_min) || 0) / 60)}${pp.conta_trabalhada ? ' <span class="cp-muted">(conta como trabalhada)</span>' : ''}${pp.obs_parada_item ? ` — <span class="cp-muted">${esc(pp.obs_parada_item)}</span>` : ''}</div>`).join('');
+    return `<div style="margin:2px 0;"><span style="font-family:monospace;font-size:10.5px;">${esc(o.op_numero || '')}</span> · HT ${_fmtH(Number(o.ht) || 0)} · HP ${_fmtH(Number(o.hp) || 0)}${o.encarregado ? ` · <span class="cp-muted">${esc(o.encarregado)}</span>` : ''}<div>${itens}</div>${pars}</div>`;
+  }).join('');
+  const tabDias = `<div class="table-wrap"><table style="font-size:12px;">
+    <thead><tr><th>Dia</th>${varios ? '<th>Linha · Turno</th>' : ''}<th>Situação</th><th class="cp-num">Jornada</th><th class="cp-num">H.T</th><th class="cp-num">H.P</th><th class="cp-num">Apontado</th><th class="cp-num">Efic.</th><th class="cp-num">Extra</th><th class="cp-num">Ociosa</th><th>OPs, produção e paradas</th></tr></thead>
+    <tbody>${linhasDia.map(({ x, data, d }) => {
+      const ef = d.apont > 0 ? d.ht / d.apont : null;
+      return `<tr${d.semOP ? ' style="background:#fef2f2;"' : (d.he > 0.009 ? ' style="background:#fff7ed;"' : '')}>
+        <td style="white-space:nowrap;"><strong>${_fmtDataCurta(data)}</strong> <span class="cp-muted">${DIAS_SEMANA[new Date(data + 'T12:00:00').getDay()].slice(0, 3)}</span></td>
+        ${varios ? `<td style="white-space:nowrap;">${esc(x.linha)} · ${esc(x.turno)}</td>` : ''}
+        <td>${situacao(d)}</td>
+        <td class="cp-num">${d.jornada == null ? '—' : _fmtH(d.jornada)}</td>
+        <td class="cp-num">${_fmtH(d.ht)}</td><td class="cp-num">${_fmtH(d.hp)}</td><td class="cp-num"><strong>${_fmtH(d.apont)}</strong></td>
+        <td class="cp-num">${ef == null ? '—' : fmtPct(ef, 1)}</td>
+        <td class="cp-num" style="${d.he > 0.009 ? 'color:var(--danger);font-weight:800;' : ''}">${d.he > 0.009 ? '+' + _fmtH(d.he) : '—'}</td>
+        <td class="cp-num" style="${d.ociosa > 0.009 ? 'color:#b45309;font-weight:700;' : ''}">${d.ociosa > 0.009 ? _fmtH(d.ociosa) : '—'}</td>
+        <td style="min-width:280px;font-size:11px;">${d.semOP ? '<span class="cp-muted">Dia de trabalho no calendário do plano, nenhuma OP apontada neste turno.</span>' : opsHtml(d)}</td>
+      </tr>`;
+    }).join('')}</tbody></table></div>`;
+
+  const listaPar = Object.entries(paradas).sort((a, b) => b[1].h - a[1].h);
+  const totPar = listaPar.reduce((a, [, q]) => a + q.h, 0);
+  const tabPar = listaPar.length ? `<div class="table-wrap"><table style="font-size:12px;">
+    <thead><tr><th>Motivo</th><th class="cp-num">Vezes</th><th class="cp-num">Horas</th><th class="cp-num">% das paradas</th><th>O que foi anotado</th></tr></thead>
+    <tbody>${listaPar.map(([m, q]) => `<tr><td><strong>${esc(m)}</strong></td><td class="cp-num">${q.n}</td><td class="cp-num">${_fmtH(q.h)}</td>
+      <td class="cp-num">${totPar > 0 ? fmtPct(q.h / totPar, 1) : '—'}<div style="height:5px;background:#e2e8f0;border-radius:3px;margin-top:2px;"><div style="height:5px;width:${totPar > 0 ? (q.h / totPar * 100).toFixed(1) : 0}%;background:#b45309;border-radius:3px;"></div></div></td>
+      <td style="font-size:11px;" class="cp-muted">${[...q.obs].slice(0, 6).map(esc).join(' · ')}${q.obs.size > 6 ? ` · e mais ${q.obs.size - 6}` : ''}</td></tr>`).join('')}
+    <tr style="font-weight:800;background:#f8fafc;"><td>Total apontado nas paradas</td><td></td><td class="cp-num">${_fmtH(totPar)}</td><td></td><td class="cp-muted" style="font-weight:500;">H.P das OPs: ${_fmtH(T.hp)}${Math.abs(totPar - T.hp) > 0.05 ? ' — a diferença são paradas sem motivo detalhado ou contadas como trabalhadas' : ''}</td></tr></tbody>
+  </table></div>` : '<p class="cp-ajuda">Nenhuma parada com motivo apontada nas OPs deste recorte.</p>';
+
+  const cads = [...new Set(grupos.map((x) => x.turnoCad).filter(Boolean))];
+  const comoCalc = `<div class="cp-modal-formula" style="font-size:12px;line-height:1.6;">
+    ${cads.map((t) => {
+      const ex = Object.entries(t.calendario || {}).find(([k, v]) => !k.startsWith('_') && v && v.ativo !== false && v.inicio && v.fim);
+      return ex ? `<div><strong>${esc(t.nome)}</strong>: ${esc(String(ex[1].inicio).slice(0, 5))}–${esc(String(ex[1].fim).slice(0, 5))} (${esc(ex[0])}) − ${Number(t.refeicao_min) || 0} min de refeição = <strong>${_fmtH(_jornadaDiaH(t, (Object.keys(grupos[0].dias)[0] || '2026-01-05')) || 0)}</strong> por dia de expediente</div>` : '';
+    }).join('')}
+    <div><strong>Apontado</strong> = H.T + H.P de todas as OPs do dia no turno (producao.html). <strong>Hora extra</strong> = apontado − jornada, quando passa. <strong>Ociosa</strong> = jornada − apontado, quando falta.</div>
+    <div><strong>Parado</strong> = dia de trabalho no calendário do plano (aba Capacidade) sem nenhuma OP no turno, até o último dia já apontado neste turno.</div>
+    <div><strong>Efic. real</strong> = H.T ÷ apontado (a mesma ideia do ⚡ Eficiência do plano). <strong>Hora extra programada</strong> = ⏰ H.Extra/dia do plano × dias com OP.</div>
+  </div>`;
+
+  return `<div class="cp-modal-overlay" onclick="if(event.target===this) fecharModalCapacidade();">
+    <div class="cp-modal-box cp-modal-box-largo" style="max-width:1180px;">
+      <div class="cp-modal-header">
+        <strong>⏱️ ${esc(titulo)} <span class="cp-muted" style="font-weight:500;">— ${String(state.mes).padStart(2, '0')}/${state.ano}</span></strong>
+        <button class="cp-fechar-btn" onclick="fecharModalCapacidade()">✕</button>
+      </div>
+      <div class="cp-modal-body">
+        ${kpis}
+        <h4 class="cp-h4" style="margin:6px 0;">📅 Dia a dia</h4>${tabDias}
+        <h4 class="cp-h4" style="margin:14px 0 6px;">⏸ Paradas por motivo</h4>${tabPar}
+        <h4 class="cp-h4" style="margin:14px 0 6px;">🧮 Como foi calculado</h4>${comoCalc}
+      </div>
+    </div>
+  </div>`;
+}
+
 // Seção da aba Planejado × Realizado: linhas × turnos que apontaram OP no mês (respeita a linha escolhida)
 function renderCapacidadeRealizada(escopo) {
   const real = state._real;
@@ -4362,8 +4490,9 @@ function renderCapacidadeRealizada(escopo) {
   const linhaTab = (x, total) => {
     const ep = eficPlan[x.linha + '|' + x.turno];
     const corE = x.efic == null || ep == null ? 'inherit' : (x.efic + 1e-9 >= ep ? 'var(--success)' : 'var(--danger)');
-    return `<tr${total ? ' style="font-weight:800;background:#f8fafc;"' : ''}>
-      <td>${total ? 'Total ' + esc(x.linha) : esc(x.turno)}${x.semCadastro && !total ? ' <span class="badge badge-warning" style="font-size:9px;" title="Turno da OP não existe no cadastro de turnos: sem jornada para comparar">sem cadastro</span>' : ''}${!total && !x.semCadastro && !x.noPlano ? ' <span class="badge badge-warning" style="font-size:9px;" title="Este turno rodou nesta linha mas não está no planejamento">fora do plano</span>' : ''}</td>
+    const chave = esc(x.linha).replace(/'/g, '&#39;') + '|' + (total ? '*' : esc(x.turno).replace(/'/g, '&#39;'));
+    return `<tr class="cp-cap-click" title="Clique para ver o dia a dia, as OPs e as paradas" onclick="abrirModalCapacidade('${chave}')" style="cursor:pointer;${total ? 'font-weight:800;background:#f8fafc;' : ''}">
+      <td>${total ? 'Total ' + (x.linha === '*' ? 'da fábrica' : esc(x.linha)) : esc(x.turno)} <span class="cp-muted" style="font-size:10px;">🔍</span>${x.semCadastro && !total ? ' <span class="badge badge-warning" style="font-size:9px;" title="Turno da OP não existe no cadastro de turnos: sem jornada para comparar">sem cadastro</span>' : ''}${!total && !x.semCadastro && !x.noPlano ? ' <span class="badge badge-warning" style="font-size:9px;" title="Este turno rodou nesta linha mas não está no planejamento">fora do plano</span>' : ''}</td>
       <td class="cp-num">${x.nDias}${x.diasParados && x.diasParados.length ? `<div style="font-size:10px;color:var(--danger);" title="Dia de trabalho do calendário do plano sem nenhuma OP neste turno: ${x.diasParados.map(_fmtDataCurta).join(', ')}">+${x.diasParados.length} parado(s)</div>` : ''}</td><td class="cp-num">${_fmtH(x.jornada)}</td>
       <td class="cp-num">${_fmtH(x.ht)}</td><td class="cp-num">${_fmtH(x.hp)}</td><td class="cp-num">${_fmtH(x.apont)}</td>
       <td class="cp-num" style="color:${corE};">${x.efic == null ? '—' : fmtPct(x.efic, 1)}${ep != null && !total ? `<div class="cp-muted" style="font-size:10px;">plano ${fmtPct(ep, 0)}</div>` : ''}</td>
@@ -4376,7 +4505,7 @@ function renderCapacidadeRealizada(escopo) {
   const porLinha = {};
   lista.forEach((x) => { (porLinha[x.linha] = porLinha[x.linha] || []).push(x); });
   const soma = (arr, nome) => {
-    const t = { linha: nome, turno: '', nDias: 0, jornada: 0, ht: 0, hp: 0, apont: 0, he: 0, hePlan: 0, ociosa: 0, diasHE: [], diasParados: [] };
+    const t = { linha: nome === 'da fábrica' ? '*' : nome, turno: '', nDias: 0, jornada: 0, ht: 0, hp: 0, apont: 0, he: 0, hePlan: 0, ociosa: 0, diasHE: [], diasParados: [] };
     t.apontJ = 0;
     arr.forEach((x) => { ['nDias', 'jornada', 'ht', 'hp', 'apont', 'apontJ', 'he', 'hePlan', 'ociosa'].forEach((c) => { t[c] += x[c]; }); });
     t.efic = t.apont > 0 ? t.ht / t.apont : null; t.ocup = t.jornada > 0 ? t.apontJ / t.jornada : null;
@@ -4389,7 +4518,8 @@ function renderCapacidadeRealizada(escopo) {
     <h3 class="cp-h3">⏱️ Capacidade — programado × realizado <span class="cp-muted">— horas por linha e turno, das OPs apontadas</span></h3>
     <p class="cp-ajuda"><strong>Jornada</strong> = horário do turno no cadastro (menos refeição) × dias de trabalho do calendário do plano até o último dia com OP — dia sem OP no turno entra como <strong>parado</strong> (jornada inteira ociosa). <strong>Apontado</strong> = H.T + H.P das OPs.
       <strong>Hora extra</strong> = o que passou da jornada no dia (dia sem expediente no cadastro conta inteiro). <strong>Ociosa</strong> = jornada que ficou sem apontamento.
-      <strong>Efic. real</strong> = H.T ÷ Apontado, comparada com o ⚡ Eficiência do plano. <strong>H. extra prog.</strong> = ⏰ H.Extra/dia do plano × dias com produção.</p>
+      <strong>Efic. real</strong> = H.T ÷ Apontado, comparada com o ⚡ Eficiência do plano. <strong>H. extra prog.</strong> = ⏰ H.Extra/dia do plano × dias com produção.
+      <strong>🔍 Clique em qualquer linha</strong> para abrir o dia a dia com as OPs e as paradas.</p>
     <div class="table-wrap"><table>
       <thead><tr><th>Turno</th><th class="cp-num">Dias</th><th class="cp-num">Jornada</th><th class="cp-num">H.T</th><th class="cp-num">H.P</th><th class="cp-num">Apontado</th><th class="cp-num">Efic. real</th><th class="cp-num">Ocupação</th><th class="cp-num" title="⏰ H.Extra/dia do plano × dias com produção">H. extra prog.</th><th class="cp-num">H. extra real</th><th class="cp-num">Ociosa</th></tr></thead>
       <tbody>${corpo}${Object.keys(porLinha).length > 1 ? linhaTab(tot, true) : ''}</tbody>
