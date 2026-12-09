@@ -40,7 +40,9 @@
 .epi-item-thumb img{width:100%;height:100%;object-fit:cover;border-radius:8px;}
 .epi-item-info{display:flex;flex-direction:column;gap:4px;}
 .epi-badges{display:flex;gap:6px;flex-wrap:wrap;}
-.epi-actions{display:flex;gap:6px;margin-top:auto;padding-top:8px;border-top:1px solid #f1f5f9;}
+.epi-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:auto;padding-top:8px;border-top:1px solid #f1f5f9;}
+.epi-actions .btn{padding:6px 9px;min-width:0;justify-content:center;}
+.epi-actions .btn[style*="flex:1"]{flex:1 1 calc(50% - 6px)!important;}
 
 /* ===== ASSINATURA ===== */
 .sig-area{border:2px dashed #cbd5e1;border-radius:8px;height:80px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:#94a3b8;font-size:13px;transition:all .2s;background:#fafafa;}
@@ -507,9 +509,16 @@
   <div class="modal modal-xl">
     <div class="modal-header"><div class="modal-title">📥 Registrar Entrada de EPI</div><button class="modal-close" onclick="closeModal('modal-entrada')">✕</button></div>
     <div style="display:flex;flex-direction:column;gap:14px;">
-      <div class="form-grid-2">
+      <div style="border:2px dashed #94a3b8;border-radius:12px;padding:10px 12px;background:#f8fafc;display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+        <label class="btn btn-secondary btn-sm" style="cursor:pointer;">📎 Anexar a nota<input type="file" multiple accept=".xml,.pdf,image/*" style="display:none;" onchange="ent2Anexar(this.files);this.value='';"></label>
+        <span style="font-size:12px;color:#475569;">PDF ou foto da nota e, se tiver, o <strong>XML</strong> — com o XML a nota se preenche sozinha (fornecedor, número, EPIs pelo CA, quantidades, valores, frete e desconto).</span>
+        <div id="ent2-arqs" style="width:100%;display:flex;gap:6px;flex-wrap:wrap;"></div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 2fr 1fr 1fr;gap:10px;">
         <div class="form-group"><label class="form-label">Data da Entrada <span class="req">*</span></label><input id="ent2-data" type="date" class="form-input"></div>
-        <div></div>
+        <div class="form-group"><label class="form-label">Fornecedor <span class="req">*</span></label><input id="ent2-fornecedor" type="text" class="form-input" list="ent2-forn-lista" placeholder="Digite ou escolha"><datalist id="ent2-forn-lista"></datalist></div>
+        <div class="form-group"><label class="form-label">Nº da Nota Fiscal <span class="req">*</span></label><input id="ent2-nf" type="text" class="form-input"></div>
+        <div class="form-group"><label class="form-label">Emissão</label><input id="ent2-emissao" type="date" class="form-input"></div>
       </div>
       <!-- Lista de EPIs desta entrada -->
       <div>
@@ -517,9 +526,10 @@
         <div id="ent2-epis-lista"></div>
         <button type="button" class="add-epi-linha-btn" onclick="adicionarLinhaEntrada()">+ Adicionar outro EPI</button>
       </div>
-      <div class="form-grid-2">
-        <div class="form-group"><label class="form-label">Fornecedor</label><input id="ent2-fornecedor" type="text" class="form-input" placeholder="Opcional"></div>
-        <div class="form-group"><label class="form-label">Nota Fiscal</label><input id="ent2-nf" type="text" class="form-input" placeholder="Opcional"></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr 2fr;gap:10px;align-items:end;">
+        <div class="form-group"><label class="form-label">Frete (R$)</label><input id="ent2-frete" type="number" min="0" step="0.01" class="form-input" oninput="ent2Totais()"></div>
+        <div class="form-group"><label class="form-label">Desconto (R$)</label><input id="ent2-desc" type="number" min="0" step="0.01" class="form-input" oninput="ent2Totais()"></div>
+        <div id="ent2-totais" style="background:#f0fdf4;border:1.5px solid #86efac;border-radius:10px;padding:8px 12px;font-size:13px;"></div>
       </div>
       <div class="form-group"><label class="form-label">Observação</label><textarea id="ent2-obs" class="form-input" rows="2" placeholder="Opcional..." style="resize:vertical;"></textarea></div>
       <div id="ent2-error" class="hidden alert alert-danger"></div>
@@ -1646,11 +1656,72 @@ function openModalEntrada(epiId){
   if (!guardAction('epi', 'edit')) return;
   document.getElementById('ent2-error').classList.add('hidden');
   document.getElementById('ent2-data').value = new Date().toISOString().slice(0,10);
-  ['ent2-fornecedor','ent2-nf','ent2-obs'].forEach(id=>document.getElementById(id).value='');
+  ['ent2-fornecedor','ent2-nf','ent2-obs','ent2-emissao','ent2-frete','ent2-desc'].forEach(id=>{const el=document.getElementById(id);if(el)el.value='';});
+  _ent2={arquivos:[],chave:'',cnpj:''};ent2RenderArqs();
+  _supabase.from('almoxarifado_fornecedores').select('id,razao_social,nome_fantasia,cnpj').order('nome_fantasia').then(({data})=>{
+    _ent2Forn=(data||[]).map(f=>({id:f.id,nome:f.nome_fantasia||f.razao_social||'',razao:f.razao_social||'',cnpj:String(f.cnpj||'').replace(/\D/g,'')})).filter(f=>f.nome);
+    const dl=document.getElementById('ent2-forn-lista');if(dl)dl.innerHTML=_ent2Forn.map(f=>`<option value="${f.nome.replace(/"/g,'&quot;')}">`).join('');
+  },()=>{});
   _linhasEntrada = [];
   document.getElementById('ent2-epis-lista').innerHTML = '';
   adicionarLinhaEntrada(epiId||'');
+  ent2Totais();
   document.getElementById('modal-entrada').classList.remove('hidden');
+}
+/* ── entrada com nota: anexo (PDF/foto/XML), XML preenche; grava a nota em
+   nf_entradas/nf_entrada_itens (aparece em Custo & Precificação → Entradas)
+   e em epi_entradas (vira lote com o custo da nota) ─────────────────────── */
+let _ent2={arquivos:[],chave:'',cnpj:''}, _ent2Forn=[];
+const _ent2Norm=x=>String(x||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim();
+function ent2RenderArqs(){const el=document.getElementById('ent2-arqs');if(el)el.innerHTML=(_ent2.arquivos||[]).map((f,ix)=>`<span style="background:#e0f2fe;border-radius:999px;padding:3px 10px;font-size:12px;">${/\.xml$/i.test(f.name||'')?'🧾':'📄'} ${f.name||'arquivo'} <a href="javascript:void 0" style="color:#dc2626;text-decoration:none;" onclick="_ent2.arquivos.splice(${ix},1);ent2RenderArqs();">✕</a></span>`).join('')+(_ent2.chave?`<span style="font-size:11px;color:#64748b;width:100%;">Chave ${_ent2.chave}</span>`:'');}
+function ent2Totais(){
+  let prod=0;
+  (_linhasEntrada||[]).forEach(id=>{prod+=(parseFloat(document.getElementById(`en-qtd-${id}`)?.value)||0)*(parseFloat(document.getElementById(`en-custo-${id}`)?.value)||0);});
+  const fr=parseFloat(document.getElementById('ent2-frete')?.value)||0, de=parseFloat(document.getElementById('ent2-desc')?.value)||0;
+  const el=document.getElementById('ent2-totais');
+  if(el)el.innerHTML=`Produtos <strong>R$ ${prod.toFixed(2)}</strong> − desc. ${de.toFixed(2)} + frete ${fr.toFixed(2)} = <strong style="font-size:15px;color:#15803d;">R$ ${(prod-de+fr).toFixed(2)}</strong><div style="font-size:11px;color:#64748b;">tem que bater com o total da nota</div>`;
+  return {prod,final:prod-de+fr,fator:prod>0?(prod-de+fr)/prod:1};
+}
+async function ent2Anexar(files){
+  for(const f of Array.from(files||[])){
+    _ent2.arquivos.push(f);
+    if(/\.xml$/i.test(f.name||'')||/xml/.test(f.type||'')){try{ent2LerXml(await f.text());}catch(e){toast('Não consegui ler o XML: '+(e.message||e),'warning');}}
+  }
+  ent2RenderArqs();
+}
+function ent2LerXml(txt){
+  const doc=new DOMParser().parseFromString(txt,'text/xml');
+  const g=(el,t)=>{if(!el)return '';const x=el.getElementsByTagName(t)[0];return x?x.textContent.trim():'';};
+  const ide=doc.getElementsByTagName('ide')[0],emit=doc.getElementsByTagName('emit')[0],tot=doc.getElementsByTagName('ICMSTot')[0];
+  if(!ide||!emit){toast('Esse XML não é de NF-e: anexei o arquivo, preencha à mão.','warning');return;}
+  const inf=doc.getElementsByTagName('infNFe')[0];
+  _ent2.chave=inf?String(inf.getAttribute('Id')||'').replace(/^NFe/,''):'';
+  _ent2.cnpj=(g(emit,'CNPJ')||g(emit,'CPF')).replace(/\D/g,'');
+  const xNome=g(emit,'xFant')||g(emit,'xNome');
+  const fo=_ent2Forn.find(f=>_ent2.cnpj&&f.cnpj===_ent2.cnpj)||_ent2Forn.find(f=>_ent2Norm(f.nome)===_ent2Norm(xNome)||_ent2Norm(f.razao)===_ent2Norm(g(emit,'xNome')));
+  document.getElementById('ent2-fornecedor').value=fo?fo.nome:xNome;
+  document.getElementById('ent2-nf').value=g(ide,'nNF');
+  document.getElementById('ent2-emissao').value=(g(ide,'dhEmi')||g(ide,'dEmi')).slice(0,10);
+  document.getElementById('ent2-frete').value=Number(g(tot,'vFrete'))||'';
+  document.getElementById('ent2-desc').value=Number(g(tot,'vDesc'))||'';
+  _linhasEntrada=[];document.getElementById('ent2-epis-lista').innerHTML='';
+  let faltam=0;
+  Array.from(doc.getElementsByTagName('det')).forEach(det=>{
+    const pr=det.getElementsByTagName('prod')[0];if(!pr)return;
+    const xProd=g(pr,'xProd');
+    // casa pelo CA escrito na descrição; senão pelo nome
+    const ca=(/\bC\.?\s?A\.?\s*[:nº°]*\s*(\d{3,6})\b/i.exec(xProd)||[])[1];
+    const epi=(ca&&_epis.find(e=>String(e.ca||'')===ca))||_epis.find(e=>_ent2Norm(e.nome)===_ent2Norm(xProd));
+    adicionarLinhaEntrada(epi?epi.id:'');
+    const id=_linhasEntrada[_linhasEntrada.length-1];
+    document.getElementById(`en-qtd-${id}`).value=Number(g(pr,'qCom'))||'';
+    document.getElementById(`en-custo-${id}`).value=Number(g(pr,'vUnCom'))||'';
+    const info=document.getElementById(`en-info-${id}`);
+    if(info){info.style.display='block';info.innerHTML=`Na nota: <strong>${xProd}</strong>${epi?' · ✅ reconhecido'+(ca?' pelo CA':''):' · <span style="color:#dc2626;">escolha o EPI</span>'}`;}
+    if(!epi)faltam++;
+  });
+  ent2Totais();
+  toast(`XML lido: NF ${g(ide,'nNF')} · ${faltam?faltam+' item(ns) para escolher o EPI':'todos os EPIs reconhecidos'}.`,faltam?'warning':'success');
 }
 
 function adicionarLinhaEntrada(epiIdPre){
@@ -1671,11 +1742,11 @@ function adicionarLinhaEntrada(epiIdPre){
     </div>
     <div style="width:100px;">
       <label class="form-label" style="font-size:11px;">Qtd *</label>
-      <input type="number" class="form-input" id="en-qtd-${id}" min="1" step="1" placeholder="Ex: 50">
+      <input type="number" class="form-input" id="en-qtd-${id}" min="1" step="1" placeholder="Ex: 50" oninput="ent2Totais()">
     </div>
     <div style="width:130px;">
-      <label class="form-label" style="font-size:11px;">Custo Unit. (R$)</label>
-      <input type="number" class="form-input" id="en-custo-${id}" min="0" step="0.01" placeholder="Opcional">
+      <label class="form-label" style="font-size:11px;">Valor Unit. na nota (R$) *</label>
+      <input type="number" class="form-input" id="en-custo-${id}" min="0" step="0.0001" placeholder="R$" oninput="ent2Totais()">
     </div>
     ${_linhasEntrada.length>1?`<button class="epi-entrega-remove" onclick="removerLinhaEntrada(${id})" title="Remover">✕</button>`:'<div style="width:32px;"></div>'}`;
   lista.appendChild(div);
@@ -1722,6 +1793,7 @@ async function salvarEntrada2(){
   errEl.classList.add('hidden');
 
   if(!data){ errEl.textContent='Informe a data da entrada!'; errEl.classList.remove('hidden'); return; }
+  if(!fornecedor||!nf){ errEl.textContent='Informe o fornecedor e o número da nota fiscal!'; errEl.classList.remove('hidden'); return; }
 
   // coletar e validar todas as linhas ANTES de gravar qualquer coisa
   const linhas = [];
@@ -1732,6 +1804,7 @@ async function salvarEntrada2(){
     if(qtd<=0){ errEl.textContent='Quantidade deve ser maior que zero em todas as linhas!'; errEl.classList.remove('hidden'); return; }
     const custoRaw = document.getElementById(`en-custo-${id}`).value;
     const custo = custoRaw!=='' ? parseFloat(custoRaw) : null;
+    if(custo===null||isNaN(custo)){ errEl.textContent='Informe o valor unitário da nota em todas as linhas!'; errEl.classList.remove('hidden'); return; }
     const epi = _epis.find(e=>e.id===epiId);
     if(!epi){ errEl.textContent='EPI não encontrado!'; errEl.classList.remove('hidden'); return; }
     if(linhas.some(l=>l.epiId===epiId)){ errEl.textContent=`"${epi.nome}" aparece em mais de uma linha — some as quantidades em uma só.`; errEl.classList.remove('hidden'); return; }
@@ -1739,9 +1812,38 @@ async function salvarEntrada2(){
   }
   if(!linhas.length){ errEl.textContent='Adicione ao menos 1 EPI!'; errEl.classList.remove('hidden'); return; }
 
+  // nota repetida?
+  try{
+    const{data:ja}=await _supabase.from('nf_entradas').select('id,data_entrada,fornecedor_nome').eq('numero',nf).eq('status','lancada');
+    const mesmo=(ja||[]).find(x=>_ent2Norm(x.fornecedor_nome)===_ent2Norm(fornecedor));
+    if(mesmo&&!confirm(`A NF ${nf} de ${fornecedor} já foi lançada em ${mesmo.data_entrada}. Lançar de novo DUPLICA o estoque.\n\nLançar mesmo assim?`))return;
+  }catch(e){}
   btn.innerHTML='<span class="spin"></span>'; btn.disabled=true;
   const gravados = [];
   try{
+    const T=ent2Totais();
+    linhas.forEach(l=>{l.custoNota=l.custo; l.custo=Number((l.custo*T.fator).toFixed(4));}); // frete/desconto rateados no custo
+    // ── a nota: nf_entradas + itens (destino estoque, natureza EPI) + arquivos
+    const u=(typeof getUser==='function'?getUser():null)||{};
+    const fo=_ent2Forn.find(f=>_ent2Norm(f.nome)===_ent2Norm(fornecedor));
+    let natEpi=null;try{const{data:n}=await _supabase.from('naturezas_custo').select('id,codigo,nome').eq('codigo','203500000').maybeSingle();natEpi=n;}catch(e){}
+    const{data:nfRow,error:eNf}=await _supabase.from('nf_entradas').insert({numero:nf,fornecedor_id:fo?fo.id:null,fornecedor_nome:fo?fo.nome:fornecedor,cnpj:_ent2.cnpj||null,chave:_ent2.chave||null,
+      data_emissao:document.getElementById('ent2-emissao').value||null,data_entrada:data,valor_produtos:T.prod,
+      desconto:parseFloat(document.getElementById('ent2-desc').value)||0,frete:parseFloat(document.getElementById('ent2-frete').value)||0,valor_total:T.final,obs:'Entrada de EPI'+(obs?' — '+obs:''),recebido_por:u.nome||null}).select().single();
+    if(eNf)console.warn('[EPI] nota não gravada em nf_entradas:',eNf.message);
+    if(nfRow){
+      for(const l of linhas){await _supabase.from('nf_entrada_itens').insert({nf_id:nfRow.id,item_id:l.epiId,item_tipo:'epi',nome:l.epi.nome,unidade:l.epi.unidade||'un',qtd:l.qtd,valor_unit:l.custoNota,valor_total:Number((l.qtd*l.custo).toFixed(2)),destino:'estoque',natureza_id:natEpi?natEpi.id:null,natureza_nome:natEpi?natEpi.codigo+' - '+natEpi.nome:null,obs:'entrada pelo módulo EPI'});}
+      if(_ent2.arquivos.length){
+        const arqs=[];
+        for(const f of _ent2.arquivos){
+          const path=`notas/${nfRow.id}/${Date.now()}_${String(f.name||'nota').replace(/[^\w.\-]+/g,'_')}`;
+          const up=await _supabase.storage.from('documentos').upload(path,f,{upsert:false,contentType:f.type||(/\.xml$/i.test(f.name||'')?'text/xml':undefined)});
+          if(!up.error)arqs.push({path,nome:f.name||'nota',tipo:/\.xml$/i.test(f.name||'')?'xml':(String(f.type||'').startsWith('image/')?'imagem':'pdf')});
+          else toast('Arquivo "'+(f.name||'')+'" não subiu: '+up.error.message,'warning');
+        }
+        if(arqs.length)await _supabase.from('nf_entradas').update({arquivos:arqs}).eq('id',nfRow.id);
+      }
+    }
     const cols = await verificarColunaEntradas();
     for(const l of linhas){
       // 1) Atualiza estoque (e custo, se informado)
@@ -1776,6 +1878,7 @@ async function salvarEntrada2(){
   _epis = ep||[];
   renderEPIs(); renderAlertas();
   btn.innerHTML='💾 Registrar Entrada'; btn.disabled=false;
+  _ent2={arquivos:[],chave:'',cnpj:''};
 }
 
 function salvarEntradaLocal(registro){
