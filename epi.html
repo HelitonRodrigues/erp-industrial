@@ -182,6 +182,7 @@
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-bottom:16px;">
       <button class="btn btn-secondary" onclick="visualizarRelatorioEPIs()">👁️ Visualizar Relatório</button>
       <button class="btn btn-secondary" onclick="imprimirRelatorioEPIs()">🖨️ Imprimir</button>
+      <button class="btn btn-secondary" onclick="abrirEtiquetaEPI((_epis||[]).map(e=>e.id))" title="Etiquetas de prateleira de todos os EPIs">🏷️ Etiquetas</button>
       <button class="btn btn-primary" onclick="openModalEPI()">+ Novo EPI</button>
     </div>
     <div id="epi-card-grid" class="epi-card-grid"></div>
@@ -215,6 +216,15 @@
       </div>
       <div class="form-group"><label class="form-label">Motivo *</label><input id="aj-motivo" class="form-input" placeholder="Ex.: rasgado, vencido, contagem do inventário…"></div>
       <div style="display:flex;justify-content:flex-end;gap:8px;"><button class="btn btn-secondary" onclick="closeModal('m-ajuste-epi')">Cancelar</button><button class="btn btn-primary" id="aj-btn" onclick="salvarAjusteEpi()">Salvar</button></div>
+    </div>
+  </div>
+
+  <div id="m-etiq-epi" class="modal-overlay hidden" onclick="if(event.target===this)closeModal('m-etiq-epi')" style="z-index:10080;">
+    <div class="modal" style="max-width:560px;max-height:90vh;overflow-y:auto;">
+      <div class="modal-header"><div class="modal-title">🏷️ Etiqueta de prateleira — EPI</div><button class="modal-close" onclick="closeModal('m-etiq-epi')">✕</button></div>
+      <div id="etiq-epi-info" style="font-size:12px;color:#64748b;margin-bottom:8px;"></div>
+      <div id="etiq-epi-prev" style="display:flex;flex-direction:column;align-items:center;gap:10px;padding:8px;"></div>
+      <div class="modal-footer"><button class="btn btn-secondary" onclick="closeModal('m-etiq-epi')">Fechar</button><button class="btn btn-primary" onclick="imprimirEtiquetasEPI()">🖨️ Imprimir</button></div>
     </div>
   </div>
 
@@ -1136,6 +1146,7 @@ function renderEPIs(){
         <button class="btn btn-secondary btn-sm" style="flex:1;" onclick="editarEPI('${e.id}')">✏️ Editar</button>
         <button class="btn btn-sm" style="background:#dcfce7;color:#16a34a;border:none;" onclick="openModalEntrada('${e.id}')" title="Dar entrada de estoque">📥</button>
         <button class="btn btn-secondary btn-sm" onclick="imprimirFichaTecnicaEPI('${e.id}')" title="Imprimir ficha técnica">🖨️</button>
+        <button class="btn btn-secondary btn-sm" onclick="abrirEtiquetaEPI(['${e.id}'])" title="Etiqueta da prateleira">🏷️</button>
         ${e.pdf_url?`<button class="btn btn-sm" style="background:#fee2e2;color:#dc2626;border:none;" onclick="abrirPdfUrl('${e.pdf_url}','${e.nome}')">📄</button>`:''}
         <button class="btn btn-danger btn-sm" onclick="confirmarExclusaoEPI('${e.id}','${e.nome}')">🗑️</button>
       </div>`;
@@ -2746,6 +2757,61 @@ async function salvarAjusteEpi(){
     await carregarMovEpi();
   }catch(e){toast('Erro: '+(e.message||e)+' (rodou a migration 209?)','danger');}
   finally{btn.disabled=false;}
+}
+/* ================================================================
+   ETIQUETA DE PRATELEIRA DO EPI — mesmo formato da etiqueta do
+   almoxarifado (DYMO 30252 Address, 88,9 × 28,6 mm): nome, CA e
+   validade do CA, unidade, tamanho/categoria e QR com o código do EPI.
+================================================================ */
+let _etiqEpiIds=[];
+const _epiCodigo=e=>'EPI-'+String(e.id||'').replace(/-/g,'').slice(0,6).toUpperCase();
+function _etiqEpiHtml(e){
+  const nf=(_configEmpresa&&(_configEmpresa.nome_fantasia||_configEmpresa.razao_social))||'Silicate';
+  const len=(e.nome||'').length, fs=len>72?11:len>54?12:len>38?13:len>24?14.5:16;
+  const venc=e.validade_ca?String(e.validade_ca).slice(0,10).split('-').reverse().join('/'):'';
+  const vencido=e.validade_ca&&String(e.validade_ca).slice(0,10)<new Date().toISOString().slice(0,10);
+  return `<div class="etiq-epi" data-id="${e.id}" style="position:relative;background:#fff;border:2px solid #1e3a5f;border-radius:8px;box-sizing:border-box;width:88.9mm;height:28.6mm;padding:1.6mm 2mm;font-family:'Plus Jakarta Sans',Arial,sans-serif;overflow:hidden;">
+    <div style="position:absolute;top:1.6mm;bottom:1.6mm;left:2mm;right:25mm;display:flex;flex-direction:column;justify-content:center;overflow:hidden;">
+      <div style="font-size:9px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:.03em;">${nf} · EPI</div>
+      <div style="font-size:${fs}px;font-weight:800;color:#1e3a5f;line-height:1.1;word-break:break-word;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;">${e.nome||''}</div>
+      <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-top:2px;">
+        <span style="font-size:11px;font-family:monospace;font-weight:800;color:#1e3a5f;">${_epiCodigo(e)}</span>
+        ${e.ca?`<span style="font-size:10px;font-weight:800;background:#dcfce7;padding:1px 5px;border-radius:3px;color:#166534;">CA ${e.ca}</span>`:''}
+        ${venc?`<span style="font-size:9px;font-weight:700;color:${vencido?'#dc2626':'#475569'};">val. CA ${venc}${vencido?' ⚠':''}</span>`:''}
+        ${e.unidade?`<span style="font-size:9px;font-weight:700;background:#dbeafe;padding:1px 5px;border-radius:3px;color:#1d4ed8;">${e.unidade}</span>`:''}
+        ${e.categoria?`<span style="font-size:9px;color:#64748b;">${e.categoria}</span>`:''}
+      </div>
+    </div>
+    <div class="etiq-epi-qr" style="position:absolute;top:50%;right:2mm;transform:translateY(-50%);width:21mm;height:21mm;display:flex;align-items:center;justify-content:center;"></div>
+  </div>`;
+}
+function abrirEtiquetaEPI(ids){
+  _etiqEpiIds=(ids||[]).filter(Boolean);
+  const lista=_etiqEpiIds.map(id=>(_epis||[]).find(e=>e.id===id)).filter(Boolean);
+  if(!lista.length){toast('Nenhum EPI para etiquetar.','warning');return;}
+  document.getElementById('etiq-epi-info').textContent=lista.length>1?`${lista.length} etiquetas — uma por EPI (formato 30252, 88,9 × 28,6 mm).`:'Formato 30252 (88,9 × 28,6 mm) — mesma etiqueta do almoxarifado.';
+  const prev=document.getElementById('etiq-epi-prev');
+  prev.innerHTML=lista.map(e=>`<div style="transform:scale(.95);transform-origin:top center;">${_etiqEpiHtml(e)}</div>`).join('');
+  prev.querySelectorAll('.etiq-epi').forEach(el=>{
+    const box=el.querySelector('.etiq-epi-qr');const e=lista.find(x=>x.id===el.dataset.id);
+    try{
+      new QRCode(box,{text:_epiCodigo(e)+(e.ca?' CA'+e.ca:''),width:240,height:240,colorDark:'#1e3a5f',colorLight:'#fff',correctLevel:QRCode.CorrectLevel.L});
+      let url='';const im=box.querySelector('img'),cv=box.querySelector('canvas');
+      if(im&&im.src&&im.src.indexOf('data:')===0)url=im.src;else if(cv){try{url=cv.toDataURL('image/png');}catch(_){}}
+      if(url)box.innerHTML=`<img src="${url}" style="width:21mm;height:21mm;display:block;">`;
+    }catch(_){}
+  });
+  document.getElementById('m-etiq-epi').classList.remove('hidden');
+}
+function imprimirEtiquetasEPI(){
+  const etiq=[...document.querySelectorAll('#etiq-epi-prev .etiq-epi')].map(el=>`<div class="pg">${el.outerHTML}</div>`).join('');
+  const w=window.open('','_blank','width=560,height=300');
+  w.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Etiquetas EPI — 30252</title>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;700;800&display=swap" rel="stylesheet">
+  <style>*{box-sizing:border-box;}html,body{margin:0;padding:0;}.etiq-epi{border:none!important;border-radius:0!important;}
+  .pg{width:88.9mm;height:28.6mm;page-break-after:always;overflow:hidden;}.pg:last-child{page-break-after:auto;}
+  @page{size:88.9mm 28.6mm;margin:0;}</style></head><body>${etiq}</body></html>`);
+  w.document.close();setTimeout(()=>w.print(),500);
 }
 function switchEpiTab(tab){
   ['tab-fichas','tab-cadastro','tab-mov','tab-alertas','tab-treinamentos','tab-inativos'].forEach(t=>{
