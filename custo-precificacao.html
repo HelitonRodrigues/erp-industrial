@@ -1715,27 +1715,6 @@ function contarDiasTrabalhoIntervalo(calendario, dataInicio, dataFim) {
   return count;
 }
 
-function calcularQuantidadeDireto(item, metas, tonelagem) {
-  if (item.formulaQtd === 'manual') return Number(item.quantidadeManualEditado) || 0;
-  const capacidade = (b) => (b === 'CAULIMGRANEL' ? (tonelagem.tonCAULIMGRANEL || 0) : (Number(metas[b]) || 0));
-  switch (item.formulaQtd) {
-    case 'direta': return capacidade(item.produtoBase);
-    case 'pallet': {
-      const sacos = Number(item.sacosPorPalletEditado) || 1;
-      return capacidade(item.produtoBase) / sacos;
-    }
-    case 'mp_20': return (capacidade(item.produtoBase) * 20) / 1000;
-    case 'mp_10': return (capacidade(item.produtoBase) * 10) / 1000;
-    case 'mp_25': return (capacidade(item.produtoBase) * 25) / 1000;
-    case 'mp_caulim_total': {
-      const qtd25 = (capacidade('CAULIM25') * 25) / 1000;
-      const qtdBigBag = capacidade('CAULIMBB'); // x1000kg ÷ 1000 = 1:1 (cada big bag = 1 tonelada de MP)
-      const qtdGranel = tonelagem.tonCAULIMGRANEL || 0; // já em toneladas
-      return qtd25 + qtdBigBag + qtdGranel;
-    }
-    default: return 0;
-  }
-}
 
 function insumosParaEngine(insumos, atribFolha, atribAdmin, atribLenha, atribFiltroManga, s, metas, tonelagem, totalPalletsFabrica) {
   const diasPorMes = (s.refeicao.diasPorMes != null && s.refeicao.diasPorMes !== '') ? Number(s.refeicao.diasPorMes) : contarDiasTrabalho(s.calendario);
@@ -1957,15 +1936,6 @@ function alertBox(status, html) {
 
 /* ------------------------------------ ações: navegação ------------------------------------ */
 
-function showTab(tab) {
-  if (typeof guardTab === 'function' && !guardTab(MODULO_ID, tab)) return;
-  state.tab = tab;
-  ['config', 'metas', 'linha', 'custos', 'impacto', 'geral'].forEach((t) => {
-    const btn = document.getElementById('tbtn-' + t);
-    if (btn) btn.classList.toggle('active', t === tab);
-  });
-  render();
-}
 
 /* ------------------------------------ ações: calendário ------------------------------------ */
 
@@ -2633,17 +2603,6 @@ function renderLandingPlanejamentos() {
   </div>`;
 }
 
-async function criarNovoPlanejamentoLanding() {
-  novoPlanejamentoEmBranco();
-  await salvarComoNovoPlanejamento('');
-  state.tab = 'resumo';
-  render();
-}
-async function abrirPlanejamentoLanding(id) {
-  await carregarPlanejamento(id);
-  state.tab = 'resumo';
-  render();
-}
 function voltarParaLandingPlanejamentos() {
   state._planejamentoAtualId = null;
   state._planejamentoAtualCodigo = null;
@@ -3065,44 +3024,11 @@ function renderConfigLinha(r) {
     + renderSecaoColapsavel('linha-painel', '🚦 Resumo executivo desta linha', renderResumoExecutivoLinha(r, bloco));
 }
 
-function renderConteudo(r) {
-  switch (state.tab) {
-    case 'config': return renderConfig(r);
-    case 'metas': return renderMetas(r);
-    case 'linha': return renderConfigLinha(r);
-    case 'custos': return renderCustosResultado(r);
-    case 'impacto': return renderImpacto(r);
-    case 'geral': return renderGeral(r);
-    default: return '';
-  }
-}
 
 /* >>>>> ABA PLANEJADO x REALIZADO — BLOCO REMOVIVEL */
 /* Estes dois sobrepoem de proposito as versoes originais (declaracao de funcao
    posterior vence). Assim NENHUMA linha original precisou ser alterada, e apagar
    as regioes marcadas devolve o arquivo byte a byte ao que era antes. */
-function showTab(tab) {
-  if (typeof guardTab === 'function' && !guardTab(MODULO_ID, tab)) return;
-  state.tab = tab;
-  ['config', 'metas', 'linha', 'custos', 'impacto', 'geral', 'real'].forEach((t) => {
-    const btn = document.getElementById('tbtn-' + t);
-    if (btn) btn.classList.toggle('active', t === tab);
-  });
-  if (tab === 'real') carregarRealizado();
-  render();
-}
-function renderConteudo(r) {
-  switch (state.tab) {
-    case 'config': return renderConfig(r);
-    case 'metas': return renderMetas(r);
-    case 'linha': return renderConfigLinha(r);
-    case 'custos': return renderCustosResultado(r);
-    case 'impacto': return renderImpacto(r);
-    case 'geral': return renderGeral(r);
-    case 'real': return renderPlanRealizado(r);
-    default: return '';
-  }
-}
 
 /* ═══════════════════════════════════════════════════════════════════════════
    ABA PLANEJADO × REALIZADO
@@ -3121,7 +3047,9 @@ function renderConteudo(r) {
                                que é a linha de custo — é o que casa realizado com
                                planejado, inclusive quando a produção sai numa linha
                                diferente da planejada.
-     insumos_movimentos ...... consumo real por OP (tipo=consumo, origem=OP).
+     insumos_movimentos ...... consumo (tipo=consumo|perda) de QUALQUER origem: OP liga
+                               na linha por origem_id; acerto da planilha diária (MANUAL)
+                               traz a linha no fim do obs. Sem custo → média/cadastro.
                                Liga na linha por origem_id = producao.op_numero.
                                Cobre insumos diretos + stretch + lenha, com custo.
      desgaste_registros ...... martelo/grelha/eixo/gaveta por linha, em kg gastos.
@@ -3137,12 +3065,12 @@ const REAL_FONTE_COMPART = {
   frete:       { fonte: 'tonelagem',  desc: 'toneladas produzidas × R$/ton do plano' },
   diesel:      { fonte: 'diesel',     desc: 'litros da frota × preço do litro',    tipoVeiculo: 'frota' },
   dieselterc:  { fonte: 'diesel',     desc: 'litros de terceiros × preço do litro', tipoVeiculo: 'terceiro' },
-  lenha:       { fonte: 'consumo',    desc: 'm³ apontados nas OPs',        insumo: /lenha/i },
+  lenha:       { fonte: 'consumo',    desc: 'm³ baixados no estoque (OP + planilha diária)', insumo: /lenha/i },
   martelo:     { fonte: 'desgaste',   desc: 'kg gastos em desgaste.html',  peca: 'martelo' },
   gaveta:      { fonte: 'desgaste',   desc: 'kg gastos em desgaste.html',  peca: 'gaveta' },
   grelha:      { fonte: 'desgaste',   desc: 'kg gastos em desgaste.html',  peca: 'grelha' },
   eixos:       { fonte: 'desgaste',   desc: 'kg gastos em desgaste.html',  peca: 'eixo' },
-  stretch:     { fonte: 'consumo',    desc: 'kg baixados nas OPs',         insumo: /stretch/i },
+  stretch:     { fonte: 'consumo',    desc: 'baixas no estoque (OP + planilha diária)', insumo: /stretch/i },
   filtromanga: { fonte: null,         desc: 'a manga não está cadastrada no almoxarifado' },
   matconsumo:  { fonte: null,         desc: 'sem lançamento por linha' },
   adm_geral:   { fonte: null,         desc: 'sem lançamento por linha' },
@@ -3217,8 +3145,10 @@ async function carregarRealizado(forcar) {
   try {
     const [prod, mov, insu, desg, padr, abast, entr] = await Promise.all([
       selectTodos(_supabase.from('producao').select('id,data,linha,turno,op_numero,produtos_op,consumo_lenha,ht,hp,total_sacos').gte('data', per.ini).lte('data', per.fim)),
-      selectTodos(_supabase.from('insumos_movimentos').select('insumo_id,data,tipo,quantidade,qtd_teorica,custo_unitario,origem,origem_id,produto').eq('tipo', 'consumo').eq('origem', 'OP').gte('data', per.ini).lte('data', per.fim)),
-      _supabase.from('insumos').select('id,nome,unidade_estoque'),
+      /* (09/12) Consumo de QUALQUER origem: OP + acerto da planilha diária (MANUAL) + perda.
+         Antes só lia origem=OP — o stretch, que só entra pela planilha, aparecia R$ 0. */
+      selectTodos(_supabase.from('insumos_movimentos').select('insumo_id,data,tipo,quantidade,qtd_teorica,custo_unitario,origem,origem_id,produto,motivo,obs').in('tipo', ['consumo', 'perda']).gte('data', per.ini).lte('data', per.fim)),
+      _supabase.from('insumos').select('id,nome,unidade_estoque,custo_unitario'),
       _supabase.from('desgaste_registros').select('peca,linha,data_retirada,data_devolucao,peso_inicial,peso_final,quantidade,peso_unitario').gte('data_retirada', per.ini).lte('data_retirada', per.fim),
       _supabase.from('desgaste_padroes').select('peca,peso_novo,peso_descarte'),
       selectTodos(_supabase.from('abastecimento_registros').select('data,litros,tipo_veiculo').gte('data', per.ini).lt('data', per.fim + 'T23:59:59')),
@@ -3229,16 +3159,46 @@ async function carregarRealizado(forcar) {
     r.ops = prod.data || [];
     const nomeInsumo = {}; (insu.data || []).forEach((i) => { nomeInsumo[i.id] = i; });
     const linhaDaOp = {}; r.ops.forEach((o) => { if (o.op_numero) linhaDaOp[o.op_numero] = o.linha; });
-    r.consumo = (mov.data || []).map((m) => ({
-      insumoId: m.insumo_id,
-      nome: (nomeInsumo[m.insumo_id] || {}).nome || '(insumo removido)',
-      unidade: (nomeInsumo[m.insumo_id] || {}).unidade_estoque || '',
-      linha: linhaDaOp[m.origem_id] || null,        // null = OP fora do período ou apagada
-      qtd: Number(m.quantidade) || 0,
-      qtdTeorica: Number(m.qtd_teorica) || 0,
-      custoUnit: Number(m.custo_unitario) || 0,
-      produto: m.produto || null,
-    }));
+    const movs = (mov.data || []).filter((m) => !/^saldo inicial/i.test(String(m.motivo || '')));
+    /* Custo de lançamento sem custo_unitario (acerto da planilha, MP sem custo no
+       cadastro): 1º média ponderada das baixas por OP do mesmo insumo no período,
+       2º custo do cadastro. Sem nenhum dos dois fica 0 e a linha do plano usa o
+       preço do item (ver diretos em _realConsolidar). */
+    const somaCu = {};
+    movs.forEach((m) => {
+      const cu = Number(m.custo_unitario) || 0, q = Number(m.quantidade) || 0;
+      if (cu > 0 && q > 0) { const o = somaCu[m.insumo_id] = somaCu[m.insumo_id] || { q: 0, v: 0 }; o.q += q; o.v += q * cu; }
+    });
+    const linhasConhecidas = [...new Set([...(state.blocos || []).map((b) => b.linhaNome).filter(Boolean), ...r.ops.map((o) => o.linha).filter(Boolean)])]
+      .sort((a, b) => b.length - a.length);   // "Linha 3" antes de "Linha"
+    // acerto da planilha não tem OP: a linha vem no fim da observação ("… — Linha 3")
+    const linhaDoObs = (obs) => {
+      const t = String(obs || ''); const i = t.lastIndexOf('—');
+      const fim = (i >= 0 ? t.slice(i + 1) : t).trim().toLowerCase();
+      return linhasConhecidas.find((l) => fim === l.toLowerCase()) || linhasConhecidas.find((l) => fim.includes(l.toLowerCase())) || null;
+    };
+    r.consumo = movs.map((m) => {
+      const ins = nomeInsumo[m.insumo_id] || {};
+      const cuLanc = Number(m.custo_unitario) || 0;
+      const med = somaCu[m.insumo_id];
+      const cuMed = med && med.q > 0 ? med.v / med.q : 0;
+      const cuCad = Number(ins.custo_unitario) || 0;
+      const custoUnit = cuLanc > 0 ? cuLanc : (cuMed > 0 ? cuMed : cuCad);
+      const custoFonte = cuLanc > 0 ? 'lancamento' : (cuMed > 0 ? 'media' : (cuCad > 0 ? 'cadastro' : 'sem'));
+      const ehOP = m.origem === 'OP';
+      return {
+        insumoId: m.insumo_id,
+        nome: ins.nome || '(insumo removido)',
+        unidade: ins.unidade_estoque || '',
+        linha: ehOP ? (linhaDaOp[m.origem_id] || null) : linhaDoObs(m.obs),   // null = OP fora do período ou apagada
+        qtd: Number(m.quantidade) || 0,
+        qtdTeorica: Number(m.qtd_teorica) || 0,
+        custoUnit, custoFonte,
+        produto: m.produto || null,
+        // pro detalhe (modal): de onde veio cada lançamento
+        data: m.data, tipo: m.tipo, origemMov: m.origem || '', op: ehOP ? m.origem_id : null, motivo: m.motivo || '', obsMov: m.obs || '',
+      };
+    });
     /* Cada registro é um JOGO montado na linha: peso_inicial quando entra,
        peso_final quando sai. Jogo ainda rodando (sem devolução/peso final) não
        tem desgaste medido — contar o peso de entrada inteiro como gasto inflava
@@ -3580,11 +3540,28 @@ function _realConsolidar(r) {
     return total > 0 ? Math.min(1, perda / total) : 0;
   };
 
+  /* Acerto da planilha e perda não guardam produto. Para não espalhar o saco de 25 kg
+     pelo item do saco de 20 kg, o lançamento sem produto vai para os buckets em que o
+     MESMO insumo foi baixado por OP na MESMA linha (senão: na fábrica; senão: os que a
+     linha produziu). */
+  const bksDoInsumo = {};
+  (real ? (real.consumo || []) : []).forEach((c) => {
+    if (!c.produto) return;
+    const bk = _realBucketDoNome(c.produto); if (!bk) return;
+    [c.insumoId + '|' + (c.linha || ''), c.insumoId + '|*'].forEach((k) => { (bksDoInsumo[k] = bksDoInsumo[k] || new Set()).add(bk); });
+  });
+  const _bksSemProduto = (c) => {
+    const a = bksDoInsumo[c.insumoId + '|' + (c.linha || '')]; if (a && a.size) return [...a];
+    const b = bksDoInsumo[c.insumoId + '|*']; if (b && b.size) return [...b];
+    return c.linha ? Object.keys(prodReal.porLinha[c.linha] || {}) : [];
+  };
   const donosDoConsumo = (real ? (real.consumo || []) : []).map((c) => {
     const bk = c.produto ? _realBucketDoNome(c.produto) : null;
     const fam = _familia(c.nome);
+    const bksAlvo = bk ? null : _bksSemProduto(c);
     let donos = diretosPlan.filter((x) => _familia(x.item.insumo) === fam
-      && (!bk || _bucketsDoItemPlano(x.item).includes(bk)));
+      && (bk ? _bucketsDoItemPlano(x.item).includes(bk)
+             : (!bksAlvo.length || !_bucketsDoItemPlano(x.item).length || _bucketsDoItemPlano(x.item).some((b) => bksAlvo.includes(b)))));
 
     /* Embalagem tem medição própria pra perda: a OP diz quantos sacos se
        perderam, então não é rateio nenhum — cada saco vai pro item certo. */
@@ -3610,7 +3587,19 @@ function _realConsolidar(r) {
 
   /* De onde saiu o número desta célula, em uma frase — a pessoa precisa poder
      conferir contra o almoxarifado sem abrir o banco. */
-  const _obsDireto = (casados, rateado) => {
+  const _obsDireto = (casados, rateado) => _obsDiretoBase(casados, rateado) + _obsCustoFallback(casados);
+  const _obsCustoFallback = (casados) => {
+    const n = (f) => casados.filter(f).length;
+    const partes = [];
+    const nMed = n((c) => c.custoFonte === 'media'), nCad = n((c) => c.custoFonte === 'cadastro'), nPl = n((c) => c._cuPlano);
+    if (nMed) partes.push(`${nMed} sem custo no lançamento → média das baixas do mês`);
+    if (nCad) partes.push(`${nCad} → custo do cadastro`);
+    if (nPl) partes.push(`${nPl} sem custo em lugar nenhum → preço do plano`);
+    const nMan = n((c) => c.origemMov && c.origemMov !== 'OP');
+    if (nMan) partes.push(`${nMan} acerto(s)/perda da planilha diária`);
+    return partes.length ? ' · ' + partes.join(' · ') : '';
+  };
+  const _obsDiretoBase = (casados, rateado) => {
     const bruto = casados.reduce((a, c) => a + (c._brutoQtd || 0), 0);
     const meu = casados.reduce((a, c) => a + c.qtd, 0);
     const un = casados[0].unidade || '';
@@ -3620,7 +3609,7 @@ function _realConsolidar(r) {
     if (rateado) {
       return `${fmtNum(bruto, 2)} ${un} baixados em ${casados.length} lançamento(s) · o almoxarifado tem um insumo só para os dois itens do plano, então dividimos na proporção do planejado: ${fmtPct(casados[0]._fatia, 2)} = ${fmtNum(meu, 2)} ${un}`;
     }
-    return `${fmtNum(meu, 2)} ${un} baixados em ${casados.length} lançamento(s) por OP`;
+    return `${fmtNum(meu, 2)} ${un} baixados em ${casados.length} lançamento(s)`;
   };
 
   const diretos = diretosPlan.map((x) => {
@@ -3631,7 +3620,9 @@ function _realConsolidar(r) {
         : (d.donos.length === 1 ? 1
           : (d.somaPlan > 0 ? Math.abs(x.calc.valorTotal) / d.somaPlan : 1 / d.donos.length));
       if (fatia <= 0) return;
-      casados.push({ ...d.c, qtd: d.c.qtd * fatia, _rateado: d.donos.length > 1 && !d.porMedicao,
+      const _cuPlano = !(d.c.custoUnit > 0);
+      casados.push({ ...d.c, custoUnit: _cuPlano ? (Number(x.item.precoUnitarioEditado != null ? x.item.precoUnitarioEditado : x.item.precoUnitario) || 0) : d.c.custoUnit, _cuPlano,   // direto: preço do item (mesmo em ton)
+                     qtd: d.c.qtd * fatia, _rateado: d.donos.length > 1 && !d.porMedicao,
                      _medido: !!d.porMedicao, _fatia: fatia, _brutoQtd: d.c.qtd });
     });
     const porLinha = {}; let q = 0, v = 0, t = 0;
@@ -3823,7 +3814,11 @@ function _realConsolidar(r) {
   const reclamados = new Set();
   donosDoConsumo.forEach((d) => { if (d.donos.length) reclamados.add(d.c); });
   (real ? (real.consumo || []) : []).forEach((c) => {
-    Object.values(REAL_FONTE_COMPART).forEach((cfg) => { if (cfg.insumo && cfg.insumo.test(c.nome)) reclamados.add(c); });
+    Object.values(REAL_FONTE_COMPART).forEach((cfg) => {
+      if (cfg.insumo && cfg.insumo.test(c.nome)) reclamados.add(c);
+      // martelo/eixo/grelha/gaveta: o realizado vem do desgaste.html, não da baixa no estoque
+      if (cfg.fonte === 'desgaste' && cfg.peca && new RegExp(cfg.peca, 'i').test(c.nome)) reclamados.add(c);
+    });
   });
   const orfaos = {};
   (real ? (real.consumo || []) : []).forEach((c) => {
@@ -4155,7 +4150,7 @@ function renderPlanRealizado(r) {
 
   return cab + kpis + graf + tabProd
     + `<div style="margin-top:14px;">${_realExplicaAjustado([...det.diretos, ...det.compart])}</div>`
-    + _realTabelaInsumos('🧾 Insumos diretos', 'Realizado vem da baixa por OP em insumos.html.', det.diretos, escopo, planD, cu.diretos)
+    + _realTabelaInsumos('🧾 Insumos diretos', 'Realizado vem das baixas de insumos.html: por OP e acertos/perdas da planilha diária.', det.diretos, escopo, planD, cu.diretos)
     + _realTabelaInsumos('🔗 Insumos compartilhados', 'Cada um tem sua própria origem; onde não existe fonte no sistema, o realizado assume o planejado e a linha fica marcada.', det.compart, escopo, planC, cu.compart)
     + (cons.orfaos.length && escopo === '__TOTAL__' ? `<div class="card" style="margin-top:14px;">
         <h3 class="cp-h3">📎 Consumo lançado sem item no plano</h3>
@@ -4265,6 +4260,134 @@ function renderCalendario() {
       ${['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map((d) => `<div class="cp-cal-cabecalho">${d}</div>`).join('')}
       ${celulas}
     </div>
+  </div>`;
+}
+
+/* ═════════ CAPACIDADE REALIZADA (09/12) ═════════════════════════════════════
+   Programado = jornada do turno (cadastro de turnos, menos refeição) × dias.
+   Realizado  = HT + HP apontados nas OPs daquele dia/linha/turno (producao.html).
+   Hora extra = o que passou da jornada NO DIA (por linha × turno × dia); dia sem
+   expediente no cadastro do turno (domingo, folga) conta inteiro como extra.
+   Eficiência real = HT ÷ (HT + HP) — a mesma régua do "⚡ Eficiência" do plano.
+   ═══════════════════════════════════════════════════════════════════════════ */
+function _jornadaDiaH(turno, dateKey) {
+  if (!turno) return null;
+  const cal = turno.calendario || {};
+  const d = cal[DIAS_SEMANA[new Date(dateKey + 'T12:00:00').getDay()]];
+  if (!d || d.ativo === false || !d.inicio || !d.fim) return 0;
+  const refM = Number(turno.refeicao_min || turno.refeicaoMin) || 0;
+  return Math.max(0, calcMinutos(String(d.inicio).slice(0, 5), String(d.fim).slice(0, 5)) - refM) / 60;
+}
+// { 'linha|turno': { linha, turno, dias:{data:{ht,hp,ops}}, ... } } a partir das OPs carregadas
+function _realCapacidade() {
+  const real = state._real;
+  if (!real || real.erro) return null;
+  const g = {};
+  (real.ops || []).forEach((o) => {
+    const k = (o.linha || '(sem linha)') + '|' + (o.turno || '(sem turno)');
+    const x = g[k] = g[k] || { linha: o.linha || '(sem linha)', turno: o.turno || '(sem turno)', dias: {} };
+    const d = x.dias[o.data] = x.dias[o.data] || { ht: 0, hp: 0, ops: 0 };
+    d.ht += Number(o.ht) || 0; d.hp += Number(o.hp) || 0; d.ops += 1;
+  });
+  Object.values(g).forEach((x) => {
+    const turno = (state.turnosReais || []).find((t) => t.nome === x.turno) || null;
+    x.semCadastro = !turno;
+    x.ht = 0; x.hp = 0; x.jornada = 0; x.apontJ = 0; x.he = 0; x.ociosa = 0; x.diasHE = []; x.nDias = 0; x.ops = 0;
+    Object.keys(x.dias).sort().forEach((data) => {
+      const d = x.dias[data];
+      const apont = d.ht + d.hp;
+      const jor = _jornadaDiaH(turno, data);
+      d.jornada = jor; d.apont = apont;
+      d.he = jor == null ? 0 : Math.max(0, apont - jor);
+      x.ht += d.ht; x.hp += d.hp; x.ops += d.ops; x.nDias += 1;
+      x.jornada += jor || 0; x.he += d.he;
+      if (jor != null) x.ociosa += Math.max(0, jor - apont);
+      if (jor > 0) x.apontJ += apont;   // ocupação só onde havia jornada (domingo/sem cadastro já é hora extra)
+      if (d.he > 0.009) x.diasHE.push({ data, apont, jornada: jor, he: d.he, ht: d.ht, hp: d.hp });
+    });
+    x.apont = x.ht + x.hp;
+    x.efic = x.apont > 0 ? x.ht / x.apont : null;
+    x.ocup = x.jornada > 0 ? x.apontJ / x.jornada : null;
+  });
+  return g;
+}
+const _fmtH = (v) => fmtNum(v || 0, 2) + 'h';
+const _fmtDataCurta = (d) => d ? d.slice(8, 10) + '/' + d.slice(5, 7) : '';
+function _listaDiasHE(x) {
+  if (!x.diasHE.length) return '';
+  return `<details style="margin-top:4px;"><summary class="cp-muted" style="cursor:pointer;font-size:11px;">ver os ${x.diasHE.length} dia(s) com hora extra</summary>
+    <table style="margin-top:4px;font-size:11px;max-width:560px;"><thead><tr><th>Dia</th><th class="cp-num">Jornada</th><th class="cp-num">HT</th><th class="cp-num">HP</th><th class="cp-num">Apontado</th><th class="cp-num">Extra</th></tr></thead>
+    <tbody>${x.diasHE.map((d) => `<tr><td>${_fmtDataCurta(d.data)} <span class="cp-muted">${DIAS_SEMANA[new Date(d.data + 'T12:00:00').getDay()].slice(0, 3)}</span></td>
+      <td class="cp-num">${d.jornada ? _fmtH(d.jornada) : '<span title="O turno não tem expediente neste dia no cadastro de turnos">sem expediente</span>'}</td>
+      <td class="cp-num">${_fmtH(d.ht)}</td><td class="cp-num">${_fmtH(d.hp)}</td><td class="cp-num">${_fmtH(d.apont)}</td>
+      <td class="cp-num" style="color:var(--danger);font-weight:700;">+${_fmtH(d.he)}</td></tr>`).join('')}</tbody></table></details>`;
+}
+// Bloco "Realizado" dentro do cartão do turno (aba Capacidade)
+function renderRealSecao(bloco, secao, h) {
+  const real = state._real;
+  if (!real) return `<div class="cp-muted" style="font-size:11px;margin:-4px 0 8px;">⏳ Realizado do mês carregando…</div>`;
+  if (real.erro) return '';
+  const cap = _realCapacidade() || {};
+  const x = cap[(bloco.linhaNome || '(sem nome)') + '|' + (secao.turnoNome || '')];
+  if (!x) return `<div class="cp-muted" style="font-size:11px;margin:-4px 0 8px;">📋 Realizado: nenhuma OP apontada neste turno no mês.</div>`;
+  const eficPlan = (Number(secao.eficiencia) || 0) / 100;
+  const corEfic = x.efic == null ? '#64748b' : (x.efic + 1e-9 >= eficPlan ? 'var(--success)' : 'var(--danger)');
+  return `<div style="font-size:10px;font-weight:800;color:#64748b;text-transform:uppercase;margin:2px 0 -6px;">📋 Realizado no mês <span style="font-weight:500;text-transform:none;">— OPs apontadas em ${x.nDias} dia(s)</span></div>
+  <div class="cp-resumo-secao">
+    <div><strong>${x.nDias}</strong><span>Dias</span></div>
+    <div title="Jornada do cadastro de turnos (menos refeição) × dias com produção"><strong>${_fmtH(x.jornada)}</strong><span>Jornada</span></div>
+    <div title="Horas trabalhadas apontadas (incluem paradas produtivas)"><strong>${_fmtH(x.ht)}</strong><span>H.T</span></div>
+    <div title="Horas paradas apontadas"><strong>${_fmtH(x.hp)}</strong><span>H.P</span></div>
+    <div title="H.T ÷ (H.T + H.P). Plano: ${fmtPct(eficPlan, 0)}"><strong style="color:${corEfic};">${x.efic == null ? '—' : fmtPct(x.efic, 1)}</strong><span>Efic. real</span></div>
+    <div title="Horas apontadas além da jornada do dia"${x.he > 0.009 ? ' style="background:#fee2e2;"' : ''}><strong style="color:${x.he > 0.009 ? 'var(--danger)' : 'var(--primary)'};">${x.he > 0.009 ? '+' : ''}${_fmtH(x.he)}</strong><span>H. extra</span></div>
+  </div>
+  ${_listaDiasHE(x)}`;
+}
+// Card no topo da aba Capacidade: todas as linhas × turnos que apontaram OP no mês
+function renderCapacidadeRealizada() {
+  const real = state._real;
+  if (!real) return `<div class="card" style="margin-bottom:16px;"><h3 class="cp-h3">📋 Capacidade realizada</h3><p class="cp-ajuda">⏳ Buscando as OPs do mês…</p></div>`;
+  if (real.erro) return `<div class="card" style="margin-bottom:16px;"><h3 class="cp-h3">📋 Capacidade realizada</h3>${alertBox('critico', 'Erro ao buscar o realizado: ' + esc(real.erro))}</div>`;
+  const cap = _realCapacidade() || {};
+  const lista = Object.values(cap).sort((a, b) => a.linha.localeCompare(b.linha) || a.turno.localeCompare(b.turno));
+  if (!lista.length) return `<div class="card" style="margin-bottom:16px;"><h3 class="cp-h3">📋 Capacidade realizada</h3><p class="cp-ajuda">Nenhuma OP apontada em ${String(state.mes).padStart(2, '0')}/${state.ano}.</p></div>`;
+  // eficiência planejada de cada linha × turno (se o turno estiver no plano)
+  const eficPlan = {};
+  (state.blocos || []).forEach((b) => (b.secoes || []).forEach((sc) => { eficPlan[(b.linhaNome || '') + '|' + sc.turnoNome] = (Number(sc.eficiencia) || 0) / 100; }));
+  const linhaTab = (x, total) => {
+    const ep = eficPlan[x.linha + '|' + x.turno];
+    const corE = x.efic == null || ep == null ? 'inherit' : (x.efic + 1e-9 >= ep ? 'var(--success)' : 'var(--danger)');
+    return `<tr${total ? ' style="font-weight:800;background:#f8fafc;"' : ''}>
+      <td>${total ? 'Total ' + esc(x.linha) : esc(x.turno)}${x.semCadastro && !total ? ' <span class="badge badge-warning" style="font-size:9px;" title="Turno da OP não existe no cadastro de turnos: sem jornada para comparar">sem cadastro</span>' : ''}</td>
+      <td class="cp-num">${x.nDias}</td><td class="cp-num">${_fmtH(x.jornada)}</td>
+      <td class="cp-num">${_fmtH(x.ht)}</td><td class="cp-num">${_fmtH(x.hp)}</td><td class="cp-num">${_fmtH(x.apont)}</td>
+      <td class="cp-num" style="color:${corE};">${x.efic == null ? '—' : fmtPct(x.efic, 1)}${ep != null && !total ? `<div class="cp-muted" style="font-size:10px;">plano ${fmtPct(ep, 0)}</div>` : ''}</td>
+      <td class="cp-num">${x.ocup == null ? '—' : fmtPct(x.ocup, 1)}</td>
+      <td class="cp-num" style="${x.he > 0.009 ? 'color:var(--danger);font-weight:800;' : ''}">${x.he > 0.009 ? '+' + _fmtH(x.he) : '—'}${x.he > 0.009 && !total ? `<div class="cp-muted" style="font-size:10px;font-weight:500;">${x.diasHE.length} dia(s)</div>` : ''}</td>
+      <td class="cp-num">${x.ociosa > 0.009 ? _fmtH(x.ociosa) : '—'}</td>
+    </tr>${!total && x.diasHE.length ? `<tr><td colspan="10" style="padding-top:0;">${_listaDiasHE(x)}</td></tr>` : ''}`;
+  };
+  const porLinha = {};
+  lista.forEach((x) => { (porLinha[x.linha] = porLinha[x.linha] || []).push(x); });
+  const soma = (arr, nome) => {
+    const t = { linha: nome, turno: '', nDias: 0, jornada: 0, ht: 0, hp: 0, apont: 0, he: 0, ociosa: 0, diasHE: [] };
+    t.apontJ = 0;
+    arr.forEach((x) => { ['nDias', 'jornada', 'ht', 'hp', 'apont', 'apontJ', 'he', 'ociosa'].forEach((c) => { t[c] += x[c]; }); });
+    t.efic = t.apont > 0 ? t.ht / t.apont : null; t.ocup = t.jornada > 0 ? t.apontJ / t.jornada : null;
+    return t;
+  };
+  const corpo = Object.entries(porLinha).map(([ln, arr]) => `<tr><td colspan="10" style="background:#eef2f6;font-weight:800;color:var(--primary);">🏭 ${esc(ln)}</td></tr>`
+    + arr.map((x) => linhaTab(x, false)).join('') + (arr.length > 1 ? linhaTab(soma(arr, ln), true) : '')).join('');
+  const tot = soma(lista, 'da fábrica');
+  return `<div class="card" style="margin-bottom:16px;">
+    <h3 class="cp-h3">📋 Capacidade realizada <span class="cp-muted">— ${String(state.mes).padStart(2, '0')}/${state.ano}, das OPs apontadas</span></h3>
+    <p class="cp-ajuda"><strong>Jornada</strong> = horário do turno no cadastro (menos refeição) × dias com produção. <strong>Apontado</strong> = H.T + H.P das OPs.
+      <strong>Hora extra</strong> = o que passou da jornada no dia (dia sem expediente no cadastro conta inteiro). <strong>Ociosa</strong> = jornada que ficou sem apontamento.
+      <strong>Efic. real</strong> = H.T ÷ Apontado, comparada com o ⚡ Eficiência do plano.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Turno</th><th class="cp-num">Dias</th><th class="cp-num">Jornada</th><th class="cp-num">H.T</th><th class="cp-num">H.P</th><th class="cp-num">Apontado</th><th class="cp-num">Efic. real</th><th class="cp-num">Ocupação</th><th class="cp-num">Hora extra</th><th class="cp-num">Ociosa</th></tr></thead>
+      <tbody>${corpo}${linhaTab(tot, true)}</tbody>
+    </table></div>
   </div>`;
 }
 
@@ -4789,6 +4912,7 @@ function renderSecao(bloco, secao) {
       ${paradasHtml}
     </div>
     ${renderResumoSecao(h)}
+    ${renderRealSecao(bloco, secao, h)}
     <div class="cp-produtos">
       <label class="form-label" style="font-size:12px;">📦 Produtos desta linha/turno</label>
       <div class="cp-produtos-grid">
@@ -4957,7 +5081,7 @@ function renderConfig(r) {
   }
   const blocosHtml = state.blocos.map((b) => renderBloco(b, r)).join('');
   // (17/11) saiu o "Programado no mês — por linha" (renderTotaisLinhas)
-  return renderCalendario() + renderPessoasPlano(r) + lenhaFiltroCard + `
+  return renderCapacidadeRealizada() + renderCalendario() + renderPessoasPlano(r) + lenhaFiltroCard + `
   <div class="cp-plano-secao">
     <div class="cp-plano-secao-cab">
       <h3 class="cp-h3" style="margin:0;">🏭 Linhas, turnos e produtos deste plano</h3>
@@ -8522,18 +8646,6 @@ function _printGeral(r) {
     ${_printGlossario()}`;
 }
 
-function imprimirAbaAtual() {
-  const r = computar(state);
-  switch (state.tab) {
-    case 'config': imprimirCapacidade(); return;
-    case 'metas': _abrirJanelaImpressao('Metas & Produção', _printProducaoETonelagem(r)); return;
-    case 'linha': _abrirJanelaImpressao('Configuração da Linha', _printConfigLinha(r)); return;
-    case 'custos': _abrirJanelaImpressao('Custos & Resultado', _printResultado(r) + _printInsumos(r) + _printPrecificacao(r) + _printPainel(r)); return;
-    case 'impacto': _abrirJanelaImpressao('Simulação de Impacto', _printImpacto(r)); return;
-    case 'geral': _abrirJanelaImpressao('Visão Geral', _printGeral(r)); return;
-    default: imprimirRelatorioCompleto(); return;
-  }
-}
 
 function imprimirRelatorioCompleto() {
   const r = computar(state);
@@ -8819,7 +8931,7 @@ function showTab(tab) {
     if (btn) btn.classList.toggle('active', t === tab);
   });
   // o Resumo também mostra realizado: busca do banco na primeira visita
-  if (tab === 'real' || tab === 'resumo') carregarRealizado();
+  if (tab === 'real' || tab === 'resumo' || tab === 'config') carregarRealizado();
   render();
 }
 function renderConteudo(r) {
