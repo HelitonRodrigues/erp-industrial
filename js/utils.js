@@ -257,6 +257,7 @@ const MODULO_FUNCIONALIDADES = {
   epi: [
     { id:'tab-fichas', label:'📋 Fichas por Funcionário' },
     { id:'tab-cadastro', label:'📦 Cadastro de EPIs' },
+    { id:'tab-mov', label:'📊 Movimentação' },
     { id:'tab-alertas', label:'⚠️ Painel de Alertas' },
     { id:'tab-treinamentos', label:'🎓 Treinamentos' },
     { id:'tab-inativos', label:'⚫ Inativos' },
