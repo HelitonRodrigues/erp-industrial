@@ -3154,7 +3154,7 @@ async function carregarRealizado(forcar) {
       _supabase.from('insumos').select('id,nome,unidade_estoque,custo_unitario'),
       _supabase.from('desgaste_registros').select('peca,linha,data_retirada,data_devolucao,peso_inicial,peso_final,quantidade,peso_unitario').gte('data_retirada', per.ini).lte('data_retirada', per.fim),
       _supabase.from('desgaste_padroes').select('peca,peso_novo,peso_descarte'),
-      selectTodos(_supabase.from('abastecimento_registros').select('data,litros,tipo_veiculo').gte('data', per.ini).lt('data', per.fim + 'T23:59:59')),
+      selectTodos(_supabase.from('abastecimento_registros').select('data,litros,tipo_veiculo,veiculo_nome,veiculo_placa,terceiro_nome').gte('data', per.ini).lt('data', per.fim + 'T23:59:59')),
       _supabase.from('abastecimento_entradas').select('data,litros,valor_litro').order('data', { ascending: false }).limit(12),
     ]);
     const err = [prod, mov, insu, desg, padr, abast, entr].map((x) => x && x.error).filter(Boolean);
@@ -3218,7 +3218,7 @@ async function carregarRealizado(forcar) {
       const aberto = d.data_devolucao == null || d.peso_final == null;
       return {
         peca: String(d.peca || '').toLowerCase(), linha: d.linha || null,
-        aberto,
+        aberto, dataRet: d.data_retirada || null, dataDev: d.data_devolucao || null, pesoFinal: d.peso_final == null ? null : Number(d.peso_final),
         pesoInicial: Number(d.peso_inicial) || 0,
         // massa útil consumida — mesma régua do planejado
         kg: aberto ? 0 : Math.max(0, (Number(d.peso_inicial) || 0) - (Number(d.peso_final) || 0)),
@@ -3227,7 +3227,7 @@ async function carregarRealizado(forcar) {
     });
     r.padroes = {};
     (padr.data || []).forEach((x) => { r.padroes[String(x.peca || '').toLowerCase()] = { novo: Number(x.peso_novo) || 0, descarte: Number(x.peso_descarte) || 0 }; });
-    r.diesel = (abast.data || []).map((a) => ({ tipo: String(a.tipo_veiculo || '').toLowerCase(), litros: Number(a.litros) || 0 }));
+    r.diesel = (abast.data || []).map((a) => ({ tipo: String(a.tipo_veiculo || '').toLowerCase(), litros: Number(a.litros) || 0, data: String(a.data || '').slice(0, 10), veiculo: a.veiculo_nome || a.terceiro_nome || '', placa: a.veiculo_placa || '' }));
     const comPreco = (entr.data || []).filter((e) => Number(e.valor_litro) > 0);
     r.precoDiesel = comPreco.length ? comPreco.reduce((a, e) => a + Number(e.valor_litro), 0) / comPreco.length : 0;
   } catch (e) {
@@ -3376,7 +3376,7 @@ function _realCompartDoItem(item, real, rPlan, prodReal) {
     const obsPorLinha = {};
     Object.entries(porLinha).forEach(([ln, o]) => { obsPorLinha[ln] = `${fmtNum(o.qtd, 2)} toneladas produzidas nesta linha × ${fmtBRL(rsTon)}/tonelada do plano`; });
     return { porLinha, total: { qtd: tonTotalReal, valor: tonTotalReal * rsTon }, origem: REAL_ORIGEM.AUTO,
-             obs: `${fmtNum(tonTotalReal, 2)} toneladas × ${fmtBRL(rsTon)}/tonelada`, obsPorLinha, unidade: 'ton' };
+             obs: `${fmtNum(tonTotalReal, 2)} toneladas × ${fmtBRL(rsTon)}/tonelada`, obsPorLinha, unidade: 'ton', tipoLanc: 'tonelagem', rsTon, rateio: tonPorLinhaReal };
   }
 
   /* Item com FIFO ligado (lenha desde 01/12): o realizado vem da base de lotes —
@@ -3400,7 +3400,7 @@ function _realCompartDoItem(item, real, rPlan, prodReal) {
       .map((l) => `${fmtNum(l.qtd, 2)} ${un0} × ${fmtBRL(l.cu)} (${l.tipo === 'saldo_inicial' ? 'saldo inicial' : l.tipo === 'sem_lote' ? 'SEM LOTE' : 'lote ' + _fmtDataCurta(String(l.data)) + (l.forn ? ' ' + l.forn : '')}${l.st === 'definitivo' ? ' 🟢' : ' 🟡'})`).join(' + ');
     const obsPorLinha = {};
     Object.entries(porLinha).forEach(([ln, o]) => { obsPorLinha[ln] = `FIFO por lote · ${fmtNum(o.qtd, 2)} ${un0} desta linha = ${fmtBRL(o.valor)}`; });
-    return { porLinha, total: { qtd: q, valor: v }, origem: REAL_ORIGEM.AUTO, unidade: un0, obsPorLinha,
+    return { porLinha, total: { qtd: q, valor: v }, origem: REAL_ORIGEM.AUTO, unidade: un0, obsPorLinha, tipoLanc: 'fifo', lancs: doFifo,
              obs: `FIFO por lote: ${lotesTxt}${nProv ? ` · 🟡 ${fmtBRL(vProv)} ainda provisório (sem fechamento)` : ' · todo definitivo'}` };
   }
 
@@ -3419,7 +3419,7 @@ function _realCompartDoItem(item, real, rPlan, prodReal) {
     linhas.forEach((c) => { const ln = c.linha || '(sem linha)'; nPorLinha[ln] = (nPorLinha[ln] || 0) + 1; });
     const obsPorLinha = {};
     Object.entries(porLinha).forEach(([ln, o]) => { obsPorLinha[ln] = `${cfg.desc} · ${fmtNum(o.qtd, 2)} ${un0} em ${nPorLinha[ln] || 0} lançamento(s) desta linha`; });
-    return { porLinha, total: { qtd: q, valor: v }, origem: REAL_ORIGEM.AUTO,
+    return { porLinha, total: { qtd: q, valor: v }, origem: REAL_ORIGEM.AUTO, tipoLanc: 'consumo', lancs: linhas,
              obs: `${cfg.desc} · ${fmtNum(q, 2)} ${un0} em ${linhas.length} lançamento(s)`, obsPorLinha, unidade: un0 };
   }
 
@@ -3464,7 +3464,7 @@ function _realCompartDoItem(item, real, rPlan, prodReal) {
     const frase = (nJogos, nAbertos, nKg) => `${nJogos} jogo(s) fechado(s)${nAbertos ? ` (+${nAbertos} ainda na máquina, não entra)` : ''} · ${fmtNum(nKg, 2)} kg medidos ÷ ${fmtNum(util, 2)} kg úteis por peça (${origemUtil}) = ${fmtNum(nKg / util, 2)} peças${nJogos > 0 ? ` ≈ ${fmtNum((nKg / util) / nJogos, 1)} por jogo` : ''} · × ${fmtBRL(preco)} por peça`;
     const obsPorLinha = {};
     Object.entries(porLinha).forEach(([ln, o]) => { obsPorLinha[ln] = frase(o.jogos, o.abertos, o.kg); });
-    return { porLinha, total: { qtd: q, valor: v }, origem: REAL_ORIGEM.AUTO,
+    return { porLinha, total: { qtd: q, valor: v }, origem: REAL_ORIGEM.AUTO, tipoLanc: 'desgaste', lancs: regs, util, preco,
              obs: frase(jogos, abertos, kg), obsPorLinha,
              unidade: 'peça' };
   }
@@ -3486,6 +3486,7 @@ function _realCompartDoItem(item, real, rPlan, prodReal) {
     });
     return { porLinha, total: { qtd: litros, valor }, origem: REAL_ORIGEM.AUTO,
              obs: `${fmtNum(litros, 1)} L × ${fmtBRL(preco)}/L · rateado por tonelagem (o abastecimento não guarda linha)`, obsPorLinha,
+             tipoLanc: 'diesel', lancs: (real.diesel || []).filter((d) => d.tipo === cfg.tipoVeiculo), preco, rateio: tonPorLinhaReal, tonTotal: tonTotalReal,
              unidade: 'L' };
   }
   return vazio();
@@ -3674,7 +3675,7 @@ function _realConsolidar(r) {
     const rateado = casados.some((c) => c._rateado);
     return { item: x.item, planValor: x.calc.valorTotal, planQtd: x.calc.novaQtd,
              buckets: _bucketsDoItemPlano(x.item),
-             realPorLinha: porLinha, realQtd: q, realValor: v, teoricoQtd: t,
+             realPorLinha: porLinha, realQtd: q, realValor: v, teoricoQtd: t, tipoLanc: 'direto', lancs: casados,
              origem: casados.length ? REAL_ORIGEM.AUTO : REAL_ORIGEM.SEM_FONTE,
              obs: casados.length ? _obsDireto(casados, rateado) : 'sem baixa lançada para este insumo',
              obsPorLinha: (() => {
@@ -4021,7 +4022,7 @@ function _realLinhaInsumo(d, escopo) {
     ? planQtdPeloItem / planQtdFlex : null;
   const baseDivergente = razao != null && (razao > 5 || razao < 0.2);
   return `<tr${d.origem === REAL_ORIGEM.MANUAL ? ' style="background:#f0f9ff;"' : ''}>
-    <td><strong>${esc(_nomeInsumoLimpo(d.reg.item.insumo))}</strong>
+    <td><strong class="cp-cap-lnk" style="cursor:pointer;" title="Clique para ver de onde vem: planejado, cada lançamento, lote, NF e o desvio separado" onclick="state._capNav=[{tipo:'insumo',a:'${escopo}',b:'${id}'}];render();">${esc(_nomeInsumoLimpo(d.reg.item.insumo))} 🔍</strong>
       <div class="cp-muted" style="font-size:10.5px;">${_realSelo(d.origem)}${d.proRata ? ' <span class="badge badge-gray" style="font-size:9px;">rateado pelo mês</span>' : ''}${baseDivergente ? ` <span class="badge badge-warning" style="font-size:9px;" title="Para esta produção o item do plano pede ${fmtNum(planQtdPeloItem, 2)} ${esc(un)} e a ficha técnica de insumos.html pede ${fmtNum(planQtdFlex, 2)} ${esc(un)}. O desvio é medido pela ficha, que é a dosagem de verdade; mas o item do plano está em outra base e vai continuar errando o orçamento do mês até ser corrigido na aba Config.">plano fora da ficha</span>` : ''} ${esc(_realObsDe(d, escopo))}</div></td>
     <td class="cp-num">${planQtd == null ? `<span class="cp-muted" title="Item planejado direto em reais — não tem quantidade.">—</span>` : fmtNum(planQtd, 2) + (planUn && planUn !== un ? ` <span class="cp-muted" style="font-size:10px;">${esc(planUn)}</span>` : '')}<div class="cp-muted" style="font-size:10px;">${fmtBRL(d.plan)}</div></td>
     <td class="cp-num">${d.planFlex == null ? '<span class="cp-muted">—</span>' : (planQtdFlex != null ? fmtNum(planQtdFlex, 2) + '<div class="cp-muted" style="font-size:10px;">' + fmtBRL(d.planFlex) + '</div>' : fmtBRL(d.planFlex))}${d.viaFicha ? '<div class="cp-muted" style="font-size:10px;">ficha técnica</div>' : (d.fator != null && d.fator !== 1 ? `<div class="cp-muted" style="font-size:10px;">${fmtPct(d.fator, 2)} do plano</div>` : '')}</td>
@@ -4065,7 +4066,7 @@ function _realTabelaInsumos(titulo, ajuda, lista, escopo, totalPlan, totalReal) 
   const dif = Math.abs(totalReal - totalFlex) < 0.005 ? 0 : totalReal - totalFlex;
   return `<div class="card" style="margin-top:14px;">
     <h3 class="cp-h3">${titulo}</h3>
-    <p class="cp-ajuda">${ajuda} Ordenado pelo maior desvio; os dois campos da direita sobrescrevem o valor e, em branco, voltam ao automático.</p>
+    <p class="cp-ajuda">${ajuda} Ordenado pelo maior desvio; os dois campos da direita sobrescrevem o valor e, em branco, voltam ao automático. <strong>🔍 Clique no nome do insumo</strong> para ver de onde vem cada número.</p>
     <div class="table-wrap"><table>
       <thead><tr><th>Insumo</th>
         <th class="cp-num" title="O que o plano do mês inteiro previa: quantidade em cima, valor embaixo.">Plan. qtd / R$</th>
@@ -4752,6 +4753,187 @@ function _capTelaEncarregado(nav) {
     + _capH4('📋 OPs', 'clique para abrir') + _capListaOps(ops);
 }
 
+/* ═════════ MODAL "DE ONDE VEM" — insumo do Planejado × Realizado (etapa 5) ═════
+   Mesma navegação em camadas do modal de capacidade (state._capNav):
+   insumo (escopo, item) → OP / lote FIFO / dia. Nada é buscado de novo, exceto o
+   cadastro do lote (saldo e quantidade inicial), que vem sob demanda. */
+function _capMiniBarrasDia(pontos, rotuloValor) {
+  if (!pontos.length) return '';
+  const W = 760, H = 120, pad = 20, n = pontos.length, step = (W - pad * 2) / n, bw = Math.min(34, step * 0.6);
+  const max = Math.max(1e-9, ...pontos.map((p) => Math.abs(p.v))) * 1.15;
+  return `<div style="overflow-x:auto;"><svg viewBox="0 0 ${W} ${H}" style="width:100%;min-width:480px;height:auto;">${pontos.map((p, i) => {
+    const h = Math.abs(p.v) / max * (H - 36), x = pad + i * step + (step - bw) / 2;
+    return `<g><title>${_fmtDataCurta(p.d)} — ${rotuloValor(p.v)}</title><rect x="${x}" y="${H - 20 - h}" width="${bw}" height="${h}" rx="2" fill="${p.v < 0 ? '#16a34a' : '#042D4D'}"/>
+      <text x="${x + bw / 2}" y="${H - 20 - h - 3}" text-anchor="middle" font-size="8.5" fill="#334155">${rotuloValor(p.v)}</text>
+      <text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle" font-size="9.5" fill="#475569">${_fmtDataCurta(p.d)}</text></g>`;
+  }).join('')}</svg></div>`;
+}
+const _capSeloCusto = (f) => ({ lancamento: '', media: '<span class="badge badge-warning" style="font-size:9px;" title="Lançamento sem custo: usada a média ponderada das baixas por OP do mês">média do mês</span>',
+  cadastro: '<span class="badge badge-warning" style="font-size:9px;" title="Lançamento sem custo e sem média: usado o custo do cadastro do insumo">cadastro</span>',
+  sem: '<span class="badge badge-danger" style="font-size:9px;">sem custo</span>' }[f] || '');
+function _capTelaInsumo(nav) {
+  const escopo = nav.a, id = nav.b;
+  const r = computar(state); const cons = _realConsolidar(r);
+  const det = cons.detalhe[escopo] || cons.detalhe['__TOTAL__'];
+  const d = [...det.diretos, ...det.compart].find((x) => x.reg.item.id === id);
+  if (!d) return '<p class="cp-ajuda">Este item não tem planejado nem realizado neste recorte.</p>';
+  const reg = d.reg, item = reg.item, ehDireto = item.tipoRateio === 'direto';
+  const un = reg.unidade || item.unidade || '';
+  const planQtd = ehDireto ? (reg.planQtd != null ? reg.planQtd * (escopo === '__TOTAL__' ? 1 : (Math.abs(reg.planValor) > 0 ? d.plan / reg.planValor : 1)) : null) : d.planQtdBase;
+  const planUn = ehDireto ? un : (d.planQtdUn || un);
+  const qtdFlex = d.planQtdFlex != null ? d.planQtdFlex : (planQtd != null && d.fator != null ? planQtd * d.fator : null);
+  const precoPlano = planQtd > 1e-9 ? d.plan / planQtd : (ehDireto ? Number(item.precoUnitarioEditado) || null : null);
+  const base = d.planFlex != null ? d.planFlex : d.plan;
+  const desvio = d.valor - base, desvioCheio = d.valor - d.plan;
+  const selo = d.origem === REAL_ORIGEM.AUTO ? '<span class="badge badge-success">automático</span>' : d.origem === REAL_ORIGEM.MANUAL ? '<span class="badge badge-warning">ajuste manual</span>' : '<span class="badge badge-gray">sem fonte — repete o planejado</span>';
+  const corDesv = Math.abs(desvio) < 0.01 ? '#64748b' : (desvio > 0 ? 'var(--danger)' : 'var(--success)');
+  const kp = _capKpis([
+    _capKpi('Planejado do mês', fmtBRL(d.plan), planQtd != null ? `${fmtNum(planQtd, 2)} ${esc(planUn)}${precoPlano ? ' × ' + fmtBRL(precoPlano) : ''}` : 'em reais'),
+    _capKpi('Plano ajustado', d.planFlex == null ? '—' : fmtBRL(d.planFlex), d.viaFicha ? 'pela ficha técnica' : (d.fator != null ? fmtPct(d.fator, 1) + ' da produção prevista' : (item.classificacao === 'FIXO' ? 'item fixo' : 'sem produção prevista'))),
+    _capKpi('Realizado', fmtBRL(d.valor), d.qtd != null ? `${fmtNum(d.qtd, 2)} ${esc(un)}${d.vu ? ' × ' + fmtBRL(d.vu) : ''}` : ''),
+    _capKpi('Desvio', (desvio > 0 ? '+' : '') + fmtBRL(desvio), Math.abs(base) > 0.01 ? fmtPct(desvio / Math.abs(base), 1) + ' sobre o ajustado' : '', corDesv),
+  ]) + `<div style="margin:-4px 0 8px;font-size:12px;">Origem: ${selo} ${d.proRata ? '<span class="badge badge-gray">rateado pelos dias trabalhados</span>' : ''} · <span class="cp-muted">${esc(item.classe || '')} · ${esc(item.classificacao || '')} · ${ehDireto ? 'insumo direto' : 'compartilhado'}${escopo !== '__TOTAL__' ? ' · linha ' + esc(escopo) : ' · fábrica inteira'}</span></div>`;
+
+  // desvio separado: volume (produziu diferente) + consumo (gastou diferente por unidade produzida) + preço
+  let decomp = '';
+  if (Math.abs(d.plan) < 0.005 && Math.abs(d.valor) > 0.005) {
+    decomp = alertBox('atencao', `<strong>Fora do plano:</strong> nada foi planejado para este item ${escopo === '__TOTAL__' ? 'no mês' : 'nesta linha'}, então <strong>todo o realizado (${fmtBRL(d.valor)}) é desvio</strong> — produto que saiu numa linha ou em quantidade que o plano não previa.`);
+  } else if (d.qtd != null && planQtd != null && precoPlano && qtdFlex != null && planUn === un && d.fator != null) {
+    const vol = (d.planFlex != null ? d.planFlex : d.plan) - d.plan;
+    const consumo = (d.qtd - qtdFlex) * precoPlano;
+    const preco = (Number(d.vu) - precoPlano) * d.qtd;
+    const resto = desvioCheio - vol - consumo - preco;
+    const lin = (rot, v, expl) => `<tr><td><strong>${rot}</strong><div class="cp-muted" style="font-size:11px;">${expl}</div></td><td class="cp-num" style="font-weight:800;color:${Math.abs(v) < 0.01 ? '#64748b' : (v > 0 ? 'var(--danger)' : 'var(--success)')};">${v > 0 ? '+' : ''}${fmtBRL(v)}</td></tr>`;
+    decomp = _capH4('🧩 O desvio, separado', 'realizado − planejado do mês = volume + consumo + preço')
+      + `<div class="table-wrap"><table style="font-size:12.5px;"><tbody>
+        ${lin('📦 Volume', vol, `produziu ${d.fator != null ? fmtPct(d.fator, 1) : '—'} do previsto: o plano justo cai de ${fmtBRL(d.plan)} para ${fmtBRL(d.planFlex != null ? d.planFlex : d.plan)}. Não é ganho nem perda de eficiência.`)}
+        ${lin('⚙️ Consumo', consumo, `gastou ${fmtNum(d.qtd, 2)} ${esc(un)} onde ${d.viaFicha ? 'a ficha técnica' : 'o plano'} pedia ${fmtNum(qtdFlex, 2)} (${d.qtd - qtdFlex > 0 ? '+' : ''}${fmtNum(d.qtd - qtdFlex, 2)}) × ${fmtBRL(precoPlano)} do plano`)}
+        ${lin('💲 Preço', preco, `pagou ${fmtBRL(Number(d.vu))} por ${esc(un)} contra ${fmtBRL(precoPlano)} do plano × ${fmtNum(d.qtd, 2)} ${esc(un)}`)}
+        ${Math.abs(resto) > 0.5 ? lin('≈ Diferença de base', resto, 'o plano ajustado deste item usa a ficha técnica (base diferente do item do plano)') : ''}
+        <tr style="background:#f8fafc;"><td><strong>Total</strong></td><td class="cp-num" style="font-weight:800;">${desvioCheio > 0 ? '+' : ''}${fmtBRL(desvioCheio)}</td></tr>
+      </tbody></table></div>`;
+  } else if (d.origem !== REAL_ORIGEM.SEM_FONTE) {
+    decomp = `<p class="cp-ajuda">${planUn !== un && planQtd != null ? `O plano está em <strong>${esc(planUn)}</strong> e o estoque em <strong>${esc(un)}</strong>: não dá para separar consumo e preço sem uma conversão cadastrada. ` : ''}Desvio total sobre o planejado do mês: <strong>${desvioCheio > 0 ? '+' : ''}${fmtBRL(desvioCheio)}</strong>.</p>`;
+  }
+
+  // de onde veio cada número
+  const filtraLinha = (arr) => escopo === '__TOTAL__' ? arr : arr.filter((x) => (x.linha || '(sem linha)') === escopo);
+  let lancHtml = '', porDia = {};
+  const tl = reg.tipoLanc;
+  if (d.origem === REAL_ORIGEM.MANUAL) {
+    lancHtml += alertBox('atencao', 'Este valor foi <strong>digitado à mão</strong> no Ajuste manual da tabela. Os lançamentos abaixo são o automático que ele substituiu.');
+  }
+  if (tl === 'direto' || tl === 'consumo') {
+    const ls = filtraLinha(reg.lancs || []).slice().sort((a, b) => String(a.data).localeCompare(String(b.data)));
+    ls.forEach((c) => { porDia[c.data] = (porDia[c.data] || 0) + c.qtd * c.custoUnit; });
+    lancHtml += ls.length ? `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Dia</th><th>Origem</th><th>Linha</th><th>Produto</th><th class="cp-num">Qtd</th><th class="cp-num">Ficha técnica</th><th class="cp-num">R$/un</th><th class="cp-num">Valor</th></tr></thead>
+      <tbody>${ls.map((c) => `<tr>
+        <td style="white-space:nowrap;">${_fmtDataCurta(c.data)} <span class="cp-muted">${_capDiaSem(c.data).slice(0, 3)}</span></td>
+        <td>${c.op ? `<a href="javascript:void 0" class="cp-cap-lnk" style="font-family:monospace;font-size:11px;" onclick="capIr('op','${_capEsc(c.op)}')">${esc(c.op)}</a>` : `<span title="${esc(c.obsMov || '')}">${c.tipo === 'perda' ? 'perda' : 'acerto'} · ${esc(c.motivo || c.origemMov || '')}</span>`}</td>
+        <td>${esc(c.linha || '—')}</td><td>${esc(c.produto || '—')}</td>
+        <td class="cp-num">${fmtNum(c.qtd, 2)}${c._rateado ? `<div class="cp-muted" style="font-size:10px;">${fmtPct(c._fatia, 1)} de ${fmtNum(c._brutoQtd, 2)}</div>` : (c._medido && c._brutoQtd !== c.qtd ? `<div class="cp-muted" style="font-size:10px;">de ${fmtNum(c._brutoQtd, 2)} baixados</div>` : '')}</td>
+        <td class="cp-num">${c.qtdTeorica ? fmtNum(c.qtdTeorica * (c._fatia != null ? c._fatia : 1), 2) : '—'}</td>
+        <td class="cp-num">${fmtBRL(c.custoUnit)} ${c._cuPlano ? '<span class="badge badge-warning" style="font-size:9px;">preço do plano</span>' : _capSeloCusto(c.custoFonte)}</td>
+        <td class="cp-num"><strong>${fmtBRL(c.qtd * c.custoUnit)}</strong></td></tr>`).join('')}
+        <tr style="font-weight:800;background:#f8fafc;"><td colspan="4">Total (${ls.length} lançamento(s))</td><td class="cp-num">${fmtNum(ls.reduce((a, c) => a + c.qtd, 0), 2)}</td><td></td><td></td><td class="cp-num">${fmtBRL(ls.reduce((a, c) => a + c.qtd * c.custoUnit, 0))}</td></tr></tbody></table></div>` : '<p class="cp-ajuda">Nenhum lançamento neste recorte.</p>';
+  } else if (tl === 'fifo') {
+    const ls = filtraLinha(reg.lancs || []).slice().sort((a, b) => String(a.data).localeCompare(String(b.data)));
+    ls.forEach((c) => { porDia[c.data] = (porDia[c.data] || 0) + (Number(c.valor) || 0); });
+    const porLote = {};
+    ls.forEach((c) => { const q = porLote[c.lote_id] = porLote[c.lote_id] || { c, qtd: 0, valor: 0 }; q.qtd += Number(c.qtd) || 0; q.valor += Number(c.valor) || 0; });
+    const nomeLote = (c) => c.lote_tipo === 'saldo_inicial' ? 'Saldo inicial ' + _fmtDataCurta(String(c.lote_data)) : c.lote_tipo === 'sem_lote' ? 'SEM LOTE (faltou saldo)' : `Lote ${_fmtDataCurta(String(c.lote_data))} · ${esc(c.fornecedor || '')} · ${esc(c.documento || '')}`;
+    const st = (c) => c.custo_status === 'definitivo' ? '🟢 definitivo' : '🟡 provisório';
+    lancHtml += _capH4('Lotes consumidos', 'clique num lote para ver tudo dele') + `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Lote</th><th>Custo</th><th>De onde vem o custo</th><th class="cp-num">Qtd usada</th><th class="cp-num">R$/un</th><th class="cp-num">Valor</th></tr></thead>
+      <tbody>${Object.values(porLote).map(({ c, qtd, valor }) => `<tr style="cursor:pointer;" onclick="capIr('lote','${_capEsc(c.lote_id)}')"><td><strong class="cp-cap-lnk">${nomeLote(c)}</strong></td><td>${st(c)}</td><td class="cp-muted">${esc(c.custo_fonte || '')}</td>
+        <td class="cp-num">${fmtNum(qtd, 2)} ${esc(c.unidade || '')}</td><td class="cp-num">${fmtBRL(Number(c.custo_unit) || 0)}</td><td class="cp-num"><strong>${fmtBRL(valor)}</strong></td></tr>`).join('')}</tbody></table></div>`
+      + _capH4('Cada baixa', '') + `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Dia</th><th>Linha</th><th>Origem</th><th>Lote</th><th class="cp-num">Qtd</th><th class="cp-num">R$/un</th><th class="cp-num">Valor</th></tr></thead>
+      <tbody>${ls.map((c) => {
+        const opm = /OP-[A-Z]+-\d{8}-\d+/.exec(c.obs || '');
+        return `<tr><td style="white-space:nowrap;">${_fmtDataCurta(c.data)} <span class="cp-muted">${_capDiaSem(c.data).slice(0, 3)}</span></td><td>${esc(c.linha || '—')}</td>
+        <td>${opm ? `<a href="javascript:void 0" class="cp-cap-lnk" style="font-family:monospace;font-size:11px;" onclick="capIr('op','${_capEsc(opm[0])}')">${esc(opm[0])}</a>` : `<span class="cp-muted">${esc(c.obs || '')}</span>`}</td>
+        <td><a href="javascript:void 0" class="cp-cap-lnk" onclick="capIr('lote','${_capEsc(c.lote_id)}')">${nomeLote(c)}</a> ${c.custo_status === 'definitivo' ? '🟢' : '🟡'}</td>
+        <td class="cp-num">${fmtNum(Number(c.qtd) || 0, 2)}</td><td class="cp-num">${fmtBRL(Number(c.custo_unit) || 0)}</td><td class="cp-num"><strong>${fmtBRL(Number(c.valor) || 0)}</strong></td></tr>`;
+      }).join('')}</tbody></table></div>`;
+  } else if (tl === 'desgaste') {
+    const ls = filtraLinha(reg.lancs || []);
+    ls.forEach((c) => { if (!c.aberto && c.dataDev) porDia[c.dataDev] = (porDia[c.dataDev] || 0) + (reg.util > 0 ? c.kg / reg.util * reg.preco : 0); });
+    lancHtml += `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Linha</th><th>Montado em</th><th>Retirado em</th><th class="cp-num">Peso entrada</th><th class="cp-num">Peso saída</th><th class="cp-num">kg gastos</th><th class="cp-num">Peças equivalentes</th><th class="cp-num">Valor</th><th>Situação</th></tr></thead>
+      <tbody>${ls.map((c) => `<tr${c.aberto ? ' style="opacity:.65;"' : ''}><td>${esc(c.linha || '—')}</td><td>${c.dataRet ? _fmtDataCurta(c.dataRet) : '—'}</td><td>${c.dataDev ? _fmtDataCurta(c.dataDev) : '—'}</td>
+        <td class="cp-num">${fmtNum(c.pesoInicial, 2)} kg</td><td class="cp-num">${c.pesoFinal != null ? fmtNum(c.pesoFinal, 2) + ' kg' : '—'}</td><td class="cp-num">${c.aberto ? '—' : fmtNum(c.kg, 2)}</td>
+        <td class="cp-num">${!c.aberto && reg.util > 0 ? fmtNum(c.kg / reg.util, 2) : '—'}</td><td class="cp-num">${!c.aberto && reg.util > 0 ? fmtBRL(c.kg / reg.util * reg.preco) : '—'}</td>
+        <td>${c.aberto ? '<span class="badge badge-gray" style="font-size:9.5px;">ainda na máquina — não entra</span>' : '<span class="badge badge-success" style="font-size:9.5px;">jogo fechado</span>'}</td></tr>`).join('')}</tbody></table></div>
+      <p class="cp-ajuda" style="margin-top:4px;">Peças equivalentes = kg gastos ÷ ${fmtNum(reg.util || 0, 2)} kg úteis por peça · valor = peças × ${fmtBRL(reg.preco || 0)} (preço da peça no plano — vira o custo do lote quando o desgaste entrar no FIFO).</p>`;
+  } else if (tl === 'diesel') {
+    const ls = (reg.lancs || []).slice().sort((a, b) => String(a.data).localeCompare(String(b.data)));
+    const fr = escopo === '__TOTAL__' ? 1 : (reg.tonTotal > 0 ? (reg.rateio[escopo] || 0) / reg.tonTotal : 0);
+    ls.forEach((c) => { porDia[c.data] = (porDia[c.data] || 0) + c.litros * reg.preco * fr; });
+    lancHtml += (escopo !== '__TOTAL__' ? `<p class="cp-ajuda">O abastecimento não guarda a linha: esta linha leva <strong>${fmtPct(fr, 2)}</strong> do diesel da fábrica (a fatia dela na tonelagem produzida).</p>` : '')
+      + `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Dia</th><th>Veículo</th><th>Placa</th><th class="cp-num">Litros</th><th class="cp-num">R$/L</th><th class="cp-num">Valor${fr < 1 ? ' (fatia da linha)' : ''}</th></tr></thead>
+      <tbody>${ls.map((c) => `<tr><td>${_fmtDataCurta(c.data)}</td><td>${esc(c.veiculo || '—')}</td><td>${esc(c.placa || '—')}</td><td class="cp-num">${fmtNum(c.litros, 1)}</td><td class="cp-num">${fmtBRL(reg.preco)}</td><td class="cp-num">${fmtBRL(c.litros * reg.preco * fr)}</td></tr>`).join('')}</tbody></table></div>
+      <p class="cp-ajuda" style="margin-top:4px;">Preço do litro = média das últimas entradas de diesel com preço (vira FIFO na etapa do diesel).</p>`;
+  } else if (tl === 'tonelagem') {
+    lancHtml += `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Linha</th><th class="cp-num">Toneladas produzidas</th><th class="cp-num">R$/tonelada do plano</th><th class="cp-num">Valor</th></tr></thead>
+      <tbody>${Object.entries(reg.rateio || {}).filter(([ln]) => escopo === '__TOTAL__' || ln === escopo).map(([ln, t]) => `<tr><td>${esc(ln)}</td><td class="cp-num">${fmtNum(t, 2)}</td><td class="cp-num">${fmtBRL(reg.rsTon)}</td><td class="cp-num">${fmtBRL(t * reg.rsTon)}</td></tr>`).join('')}</tbody></table></div>`;
+  } else if (d.origem === REAL_ORIGEM.SEM_FONTE) {
+    lancHtml += alertBox('info', `<strong>Não existe lançamento deste item no sistema</strong> (${esc(reg.obs || 'sem origem mapeada')}). Por isso o realizado <strong>repete o planejado</strong>${d.proRata ? ', proporcional aos dias úteis já trabalhados' : ''} e o desvio fica zero. Ele ganha realizado de verdade quando a entrada de NF / solicitação (etapa 6) ligar a compra a este item.`);
+  }
+  const pts = Object.entries(porDia).filter(([dd]) => dd && dd !== 'null' && dd !== 'undefined').sort((a, b) => a[0].localeCompare(b[0])).map(([dd, v]) => ({ d: dd, v }));
+  // por linha (só no total)
+  let porLinhaHtml = '';
+  if (escopo === '__TOTAL__') {
+    const linhas = cons.linhas.map((ln) => {
+      const x = [...cons.detalhe[ln].diretos, ...cons.detalhe[ln].compart].find((y) => y.reg.item.id === id);
+      return x ? { ln, x } : null;
+    }).filter(Boolean);
+    if (linhas.length) porLinhaHtml = _capH4('🏭 Por linha', 'clique numa linha para abrir só ela') + `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Linha</th><th class="cp-num">Planejado</th><th class="cp-num">Plano ajustado</th><th class="cp-num">Qtd real</th><th class="cp-num">Realizado</th><th class="cp-num">Desvio</th></tr></thead>
+      <tbody>${linhas.map(({ ln, x }) => { const b = x.planFlex != null ? x.planFlex : x.plan, dv = x.valor - b; return `<tr style="cursor:pointer;" onclick="capIr('insumo','${_capEsc(ln)}','${_capEsc(id)}')"><td><strong class="cp-cap-lnk">${esc(ln)}</strong></td><td class="cp-num">${fmtBRL(x.plan)}</td><td class="cp-num">${x.planFlex == null ? '—' : fmtBRL(x.planFlex)}</td><td class="cp-num">${x.qtd == null ? '—' : fmtNum(x.qtd, 2)}</td><td class="cp-num"><strong>${fmtBRL(x.valor)}</strong></td><td class="cp-num" style="color:${Math.abs(dv) < 0.01 ? '#64748b' : (dv > 0 ? 'var(--danger)' : 'var(--success)')};font-weight:700;">${dv > 0 ? '+' : ''}${fmtBRL(dv)}</td></tr>`; }).join('')}</tbody></table></div>`;
+  }
+  // como foi planejado
+  const regra = { pallet: 'produção ÷ sacos por pallet', direta: '1 por unidade produzida', manual: 'quantidade digitada no plano', mp_10: 'sacos × 10 kg ÷ 1000', mp_20: 'sacos × 20 kg ÷ 1000', mp_25: 'sacos × 25 kg ÷ 1000', mp_caulim_total: '25 kg + big bags + granel em toneladas' }[item.formulaQtd] || (item.unidade === 'ton' ? 'R$ por tonelada × tonelagem' : (item.especial ? 'regra própria do item (' + item.especial + ')' : 'valor do mês'));
+  const planHtml = `<div class="cp-modal-formula" style="font-size:12px;line-height:1.7;">
+    <div><strong>Regra do plano:</strong> ${esc(regra)}${item.produtoBase ? ` · produto ${esc(DESTINOS[item.produtoBase] || item.produtoBase)}` : ''}</div>
+    ${planQtd != null ? `<div><strong>Planejado:</strong> ${fmtNum(planQtd, 2)} ${esc(planUn)}${precoPlano ? ` × ${fmtBRL(precoPlano)}` : ''} = <strong>${fmtBRL(d.plan)}</strong></div>` : `<div><strong>Planejado:</strong> ${fmtBRL(d.plan)}</div>`}
+    ${d.planFlex != null ? `<div><strong>Plano ajustado:</strong> ${d.viaFicha ? `ficha técnica (insumos.html) aplicada ao que as OPs produziram = ${fmtNum(qtdFlex, 2)} ${esc(un)}` : `${fmtBRL(d.plan)} × ${fmtPct(d.fator, 1)} da produção prevista`} = <strong>${fmtBRL(d.planFlex)}</strong></div>` : (item.classificacao === 'FIXO' ? '<div><strong>Item fixo:</strong> não encolhe com a produção.</div>' : '<div><strong>Plano ajustado:</strong> — o plano não previa produção do produto deste item neste recorte.</div>')}
+    <div><strong>Realizado:</strong> ${esc(reg.obs || '')}</div>
+  </div>`;
+  return kp + decomp
+    + (pts.length ? _capH4('📊 Realizado por dia', '') + _capMiniBarrasDia(pts, (v) => fmtBRL(v).replace('R$', '').trim()) : '')
+    + _capH4('🔎 De onde vem o realizado', '') + lancHtml
+    + porLinhaHtml
+    + _capH4('🧮 Como o planejado foi calculado', '') + planHtml;
+}
+function _capTelaLote(nav) {
+  const id = nav.a;
+  state._loteCache = state._loteCache || {};
+  const L = state._loteCache[id];
+  if (L === undefined) {
+    state._loteCache[id] = null;
+    _supabase.from('estoque_lotes').select('*').eq('id', id).maybeSingle().then(({ data }) => { state._loteCache[id] = data || false; render(); }, () => { state._loteCache[id] = false; render(); });
+  }
+  const ls = ((state._real || {}).custoLotes || []).filter((c) => c.lote_id === id).sort((a, b) => String(a.data).localeCompare(String(b.data)));
+  const c0 = ls[0] || {};
+  const l = L || {};
+  const usado = ls.reduce((a, c) => a + (Number(c.qtd) || 0), 0), valor = ls.reduce((a, c) => a + (Number(c.valor) || 0), 0);
+  const tipo = (l.tipo || c0.lote_tipo);
+  return _capKpis([
+      _capKpi('Lote', tipo === 'saldo_inicial' ? 'Saldo inicial' : tipo === 'sem_lote' ? 'Sem lote' : 'Entrada', _fmtDataCurta(String(l.data_entrada || c0.lote_data || ''))),
+      _capKpi('Custo', fmtBRL(Number(l.custo_unit != null ? l.custo_unit : c0.custo_unit) || 0), (l.custo_status || c0.custo_status) === 'definitivo' ? '🟢 definitivo' : '🟡 provisório'),
+      _capKpi('Quantidade inicial', L ? fmtNum(Number(l.qtd_inicial) || 0, 2) + ' ' + esc(l.unidade || '') : (L === null ? '…' : '—'), ''),
+      _capKpi('Saldo hoje', L ? fmtNum(Number(l.saldo) || 0, 2) + ' ' + esc(l.unidade || '') : (L === null ? '…' : '—'), L && Number(l.qtd_inicial) > 0 ? fmtPct(1 - Number(l.saldo) / Number(l.qtd_inicial), 1) + ' já usado' : ''),
+      _capKpi('Usado no mês', fmtNum(usado, 2), fmtBRL(valor)),
+    ])
+    + `<div class="cp-modal-formula" style="font-size:12px;line-height:1.7;">
+        <div><strong>De onde vem o custo:</strong> ${esc(l.custo_fonte || c0.custo_fonte || '—')}</div>
+        <div><strong>Fornecedor:</strong> ${esc(l.fornecedor || c0.fornecedor || '—')} · <strong>Documento:</strong> ${esc(l.documento || c0.documento || '—')}</div>
+        ${l.origem_tabela ? `<div><strong>Origem:</strong> ${esc(l.origem_tabela)} ${l.obs ? '· ' + esc(l.obs) : ''}</div>` : (l.obs ? `<div>${esc(l.obs)}</div>` : '')}
+        <div class="cp-muted">${(l.custo_status || c0.custo_status) === 'definitivo' ? 'Custo fechado: não muda mais.' : 'Custo provisório: quando o fechamento ou a NF chegar, o custo deste lote muda e o realizado de todas as baixas abaixo se corrige sozinho.'}</div>
+      </div>`
+    + _capH4('Baixas deste lote no mês', '') + (ls.length ? `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Dia</th><th>Linha</th><th>Origem</th><th class="cp-num">Qtd</th><th class="cp-num">Valor</th></tr></thead>
+      <tbody>${ls.map((c) => { const opm = /OP-[A-Z]+-\d{8}-\d+/.exec(c.obs || ''); return `<tr><td>${_fmtDataCurta(c.data)} <span class="cp-muted">${_capDiaSem(c.data).slice(0, 3)}</span></td><td>${esc(c.linha || '—')}</td>
+        <td>${opm ? `<a href="javascript:void 0" class="cp-cap-lnk" style="font-family:monospace;font-size:11px;" onclick="capIr('op','${_capEsc(opm[0])}')">${esc(opm[0])}</a>` : `<span class="cp-muted">${esc(c.obs || '')}</span>`}</td>
+        <td class="cp-num">${fmtNum(Number(c.qtd) || 0, 2)}</td><td class="cp-num">${fmtBRL(Number(c.valor) || 0)}</td></tr>`; }).join('')}</tbody></table></div>` : '<p class="cp-ajuda">Nenhuma baixa deste lote no mês.</p>');
+}
+
 function renderModalCapacidade() {
   const st = state._capNav;
   if (!st || !st.length || state.tab !== 'real' || !state._real) return '';
@@ -4761,12 +4943,15 @@ function renderModalCapacidade() {
     : n.tipo === 'dia' ? `📅 ${_fmtDataCurta(n.b)} ${_capDiaSem(n.b).slice(0, 3)}`
     : n.tipo === 'op' ? '📋 ' + n.a
     : n.tipo === 'motivo' ? '⏸ ' + n.b
-    : n.tipo === 'encarregado' ? '👷 ' + n.b : '';
+    : n.tipo === 'encarregado' ? '👷 ' + n.b
+    : n.tipo === 'insumo' ? '🧾 ' + (((state.insumos || []).find((x) => x.id === n.b) || {}).insumo ? _nomeInsumoLimpo(state.insumos.find((x) => x.id === n.b).insumo) : n.b) + (n.a !== '__TOTAL__' ? ' · ' + n.a : '')
+    : n.tipo === 'lote' ? '📦 lote' : '';
   const trilha = st.map((n, i) => i === st.length - 1 ? `<strong>${esc(rotulo(n))}</strong>` : `<a href="javascript:void 0" class="cp-cap-lnk" onclick="capVoltar(${i})">${esc(rotulo(n))}</a>`).join(' <span class="cp-muted">›</span> ');
   let corpo = '';
   try {
     corpo = nav.tipo === 'recorte' ? _capTelaRecorte(nav) : nav.tipo === 'dia' ? _capTelaDia(nav) : nav.tipo === 'op' ? _capTelaOp(nav)
-      : nav.tipo === 'motivo' ? _capTelaMotivo(nav) : nav.tipo === 'encarregado' ? _capTelaEncarregado(nav) : '';
+      : nav.tipo === 'motivo' ? _capTelaMotivo(nav) : nav.tipo === 'encarregado' ? _capTelaEncarregado(nav)
+      : nav.tipo === 'insumo' ? _capTelaInsumo(nav) : nav.tipo === 'lote' ? _capTelaLote(nav) : '';
   } catch (e) { console.error('[modal capacidade]', e); corpo = alertBox('critico', 'Erro ao montar esta tela: ' + esc(e.message)); }
   return `<div class="cp-modal-overlay cp-cap-modal" onclick="if(event.target===this) fecharModalCapacidade();">
     <div class="cp-modal-box cp-modal-box-largo" style="max-width:1200px;">
