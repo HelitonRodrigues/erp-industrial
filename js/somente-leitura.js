@@ -1,18 +1,22 @@
-/* (14/12/2026) Modo CONSULTA da Portaria (portaria.html, portaria-dsm.html, portaria-filito.html).
+/* (14/12/2026) Modo CONSULTA (portaria.html, portaria-dsm.html, portaria-filito.html, programacao-cargas.html).
+   Módulo e RPCs de leitura vêm da tag: <script src="js/somente-leitura.js" data-mod="programacao_cargas" data-rpc="prog_planos,..."></script>
+   (sem data-mod = portaria).
    Perfil que só VÊ o módulo (ex.: LGP — Logística): nada grava no banco, mesmo que algum botão
    escape das travas da tela. Bloqueia insert/update/delete/upsert, RPCs que gravam e upload no Storage.
    Liberado: leituras, auditoria (log de acesso) e fila de impressão (imprimir é consulta).
    Incluir DEPOIS de js/supabase.js e js/utils.js. */
 (function () {
   if (typeof checkPerm !== 'function' || typeof _supabase === 'undefined') return;
-  const MOD = 'portaria';
+  const tag = document.currentScript || {}, ds = tag.dataset || {};
+  const MOD = ds.mod || 'portaria';
   if (!checkPerm(MOD, 'view')) return;
   if (['create', 'edit', 'delete'].some(a => checkPerm(MOD, a))) return;   // quem grava alguma coisa: tela normal
   window.__somenteLeitura = true;
 
   const LIVRES = ['auditoria', 'impressao_fila'];
-  const RPC_LEITURA = ['portaria_clientes', 'estacoes_status'];
-  const aviso = () => { try { toast('Usuário de consulta: só visualizar — não pode incluir, editar nem excluir.', 'warning'); } catch (e) {} };
+  const RPC_LEITURA = ['portaria_clientes', 'estacoes_status'].concat(String(ds.rpc || '').split(',').map(x => x.trim()).filter(Boolean));
+  let _ultAviso = 0;
+  const aviso = () => { if (Date.now() - _ultAviso < 4000) return; _ultAviso = Date.now(); try { toast('Usuário de consulta: só visualizar — não pode incluir, editar nem excluir.', 'warning'); } catch (e) {} };
   const ERRO = { data: null, error: { message: 'Usuário de consulta (somente visualizar).', code: 'SOMENTE_LEITURA' }, count: null, status: 403 };
   // resposta falsa encadeável: .eq().select().single()… e no fim devolve o erro
   const negado = () => new Proxy(function () {}, {
