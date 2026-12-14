@@ -38,6 +38,7 @@
   const SIN = { com: 'c', c: 'c', kg: 'kg', kgs: 'kg', quilos: 'kg', bigbag: 'bag', big: 'bag', bags: 'bag', sc: '', saco: '', sacos: '', ensacado: '', un: '', und: '', impermeab: 'impermeabilizante', impemeabilizante: 'impermeabilizante', impermeabilizante: 'impermeabilizante' };
   function prodNorm(s) {
     return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+      .replace(/(\d)\.(\d{3})(?!\d)/g, '$1$2')   /* (14/12) milhar "1.250 KG" = 1250 kg (antes virava "1 250kg" e casava com o saco de 25 kg) */
       .replace(/(\d+)\s*(kg|g|l|lt)\b/g, '$1$2').replace(/c\//g, 'c ').replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
   }
   // variação de cor/qualidade escrita sem zero ("BRANCO 2") vira "02", igual ao cadastro ("Branco 02")
@@ -93,8 +94,8 @@
     if (/BIG ?BAG|^BAG$|\bBAG\b/.test(n)) return 'Bag';
     if (/GRANEL/.test(n)) return 'Caulim Granel';
     if (/IMPERME/.test(n)) return 'Impermeabilizante 10kg';
-    if (/25 ?KG/.test(n)) return 'Linha 25kg';
-    if (/20 ?KG/.test(n)) return 'Linha 20kg';
+    if (/(^|[^\d.,])25 ?KG/.test(n)) return 'Linha 25kg';   // (14/12) "1250KG"/"1.250 KG" não é saco de 25 kg
+    if (/(^|[^\d.,])20 ?KG/.test(n)) return 'Linha 20kg';
     if (/CONCENTRADO|KILIGA|LIGANEX|LIGAPRO|10 ?KG/.test(n)) return 'Concentrado 10kg';
     return null;
   }
