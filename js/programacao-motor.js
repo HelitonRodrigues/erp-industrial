@@ -150,6 +150,18 @@
   const contaCapacidade = c => !c.a_definir;   // com data conta, inclusive financeiro (14/11); só "A Definir" não ocupa linha
   const dataDe = c => c.data_manual || c.data_salescode || c.data_planilha || null;
 
+  /* (15/12) vigência do turno (turnos.html: calendario._vigencia {desde, ate}) — igual ao custo-precificacao.html:
+     o turno pedido se vale no dia; senão o do mesmo nº (1º/2º/3º) cuja vigência cobre o dia. */
+  const _tNum = n => { const m = /^\s*(\d)\s*º/.exec(String(n || '')); return m ? m[1] : null; };
+  const _tVale = (t, iso) => { const v = (t && t.calendario && t.calendario._vigencia) || {}; return (!v.desde || iso >= v.desde) && (!v.ate || iso <= v.ate); };
+  function turnoNaData(nome, iso) {
+    const t = _turnos.find(x => x.nome === nome) || null;
+    if (t && _tVale(t, iso)) return t;
+    const k = _tNum(nome);
+    if (k) { const alt = _turnos.find(x => x !== t && _tNum(x.nome) === k && x.calendario && x.calendario._vigencia && _tVale(x, iso)); if (alt) return alt; }
+    return t;
+  }
+
   /* ── capacidade ── */
   function planoDoDia(iso) {
     const [a, m] = iso.split('-').map(Number);
@@ -173,7 +185,7 @@
         if (!trabalha || s.simuladoDesligado) return;
         const pI = s.paradaProgInicio || s.simuladoParadaInicio, pF = s.paradaProgFim || s.simuladoParadaFim;
         if (pI && pF && iso >= pI && iso <= pF) return;   // parada por período (reforma) — o Custo conta os mesmos dias em "Parado N dias"
-        const t = _turnos.find(x => x.nome === s.turnoNome); if (!t) return;
+        const t = turnoNaData(s.turnoNome, iso); if (!t) return;   // (15/12) turno que vale no dia (vigência)
         let m = 0;
         if (estado === 'domingo-especial') m = Math.round((Number(est.horasDomingoEspecial) || 0) * 60);
         else { const di = (t.calendario || {})[DIAS[dow(iso)]]; if (di && di.ativo !== false && di.inicio && di.fim) m = Math.max(0, minutos(di.inicio, di.fim) - (Number(t.refeicao_min) || 0)); }
