@@ -4215,6 +4215,20 @@ async function gravarCarregamento(opts){
 
   /* 2) UMA transação no banco: pallets + documento + romaneio (migration 005).
      Se qualquer pallet estiver em outra ordem ou a rede cair, NADA é gravado. */
+  /* (15/12) LOGIN EXPIRADO: sem sessão o banco atende como 'anon', não enxerga os pallets e
+     respondia "Pallet … não existe mais no banco" (15/12, celular do pátio). Renova a sessão;
+     se não der, guarda a carga no aparelho e pede para entrar de novo. */
+  { let ses=null;
+    try{ ses=(await _supabase.auth.getSession()).data.session; }catch(e){}
+    if(ses&&ses.expires_at&&ses.expires_at*1000<Date.now()+60000){ try{ ses=(await _supabase.auth.refreshSession()).data.session||null; }catch(e){ ses=null; } }
+    if(!ses){ try{ ses=(await _supabase.auth.refreshSession()).data.session||null; }catch(e){} }
+    if(!ses){
+      salvarRascunho({});
+      btn.disabled=false;btn.textContent='💾 Salvar carregamento'; beep('block');
+      const m='Seu login no ERP expirou. A carga ficou guardada neste celular: saia, entre de novo e abra esta ordem para salvar.';
+      if(_patio)patioFlash('err','🔑','ENTRE DE NOVO',m,{botao:'ENTENDI'}); else toast(m,'danger');
+      return false;
+    } }
   const {data:res,error}=await _supabase.rpc('rpc_salvar_carregamento',{
     p_carga:{ordem_numero:String(_carrOrdem.numero),data:diaDaCarga(),   /* (17/11) dia LOCAL — depois das 21h o UTC já é amanhã */
       hora:new Date().toLocaleTimeString('pt-BR'),motorista:_carrOrdem.motorista||null,
@@ -4238,6 +4252,12 @@ async function gravarCarregamento(opts){
       else{toast('Sem internet — a carga ficou guardada neste aparelho e será enviada quando a internet voltar.','warning');fecharCarregar();}
       renderOrdens();
       return false;
+    }
+    if(/não existe mais no banco/i.test(msg)){   // (15/12) quase sempre é login expirado (o banco não enxerga o pallet)
+      salvarRascunho({});
+      const m='O ERP não reconheceu o seu login. A carga ficou guardada neste celular: saia, entre de novo e abra esta ordem para salvar. Se continuar, chame o encarregado.';
+      if(_patio)patioFlash('err','🔑','ENTRE DE NOVO',m,{botao:'ENTENDI'}); else toast(m,'danger');
+      beep('block'); return false;
     }
     if(_patio)patioFlash('err','⛔','NÃO FOI SALVO',esc(msg)+'<br>Chame o encarregado.',{botao:'ENTENDI'});
     else toast('Nada foi gravado — '+msg,'danger');
