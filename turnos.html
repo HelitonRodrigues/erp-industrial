@@ -252,6 +252,14 @@ button:focus-visible,a:focus-visible,[role="button"]:focus-visible,input:focus-v
           <div class="form-group"><label class="form-label">Fim da jornada (se sai depois da máquina — apoio)</label><input id="t-reg-fim" type="time" step="1" class="form-input" oninput="calcTotalTurno()"></div>
         </div>
       </div>
+      <div style="background:#fefce8;border-radius:12px;padding:16px;border:1.2px solid #fde68a;">
+        <label class="form-label" style="margin-bottom:4px;">📅 Vigência (opcional)</label>
+        <p style="font-size:12px;color:#64748b;margin:0 0 12px;">Quando a escala muda no meio do mês: o Custo e Precificação e a Programação de Cargas usam, em cada dia, o turno que vale naquele dia (o antigo até a data dele, o novo a partir da data dele — casa pelo nº 1º/2º/3º). Em branco = vale sempre.</p>
+        <div class="form-grid-2">
+          <div class="form-group"><label class="form-label">Vale a partir de</label><input id="t-vig-desde" type="date" class="form-input"></div>
+          <div class="form-group"><label class="form-label">Vale até</label><input id="t-vig-ate" type="date" class="form-input"></div>
+        </div>
+      </div>
       <div id="t-resumo" style="background:linear-gradient(135deg,#042D4D,#0E3B62);border-radius:12px;padding:16px;color:#fff;display:none;">
         <p style="font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#7aa3c0;margin-bottom:10px;font-weight:700;">📊 Resumo Semanal</p>
         <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;" id="t-resumo-grid"></div>
@@ -536,12 +544,13 @@ function marcarSemana(tipo){
   calcTotalTurno();
 }
 
-function getCalendarioFromForm(){const cal={};DIAS_SEMANA.forEach((dia,i)=>{cal[dia]={ativo:document.getElementById(`t-cal-ativo-${i}`)?.checked||false,inicio:document.getElementById(`t-cal-ini-${i}`)?.value||'',fim:document.getElementById(`t-cal-fim-${i}`)?.value||''};});const reg=regimeDoForm();if(reg)cal._regime=reg;return cal;}
+function getCalendarioFromForm(){const cal={};DIAS_SEMANA.forEach((dia,i)=>{cal[dia]={ativo:document.getElementById(`t-cal-ativo-${i}`)?.checked||false,inicio:document.getElementById(`t-cal-ini-${i}`)?.value||'',fim:document.getElementById(`t-cal-fim-${i}`)?.value||''};});const reg=regimeDoForm();if(reg)cal._regime=reg;const vd=document.getElementById('t-vig-desde')?.value||'',va=document.getElementById('t-vig-ate')?.value||'';if(vd||va)cal._vigencia={desde:vd||null,ate:va||null};return cal;}
 function regimeDoForm(){
   const escala=document.getElementById('t-reg-escala')?.value||'';if(!escala)return null;
   return {escala,jornadas:parseInt(document.getElementById('t-reg-jornadas').value)||(escala==='6x1'?6:5),
     noturna:document.getElementById('t-reg-noturna').value||'nao',fim_jornada:document.getElementById('t-reg-fim').value||null};
 }
+function preencherVigencia(v){ document.getElementById('t-vig-desde').value=v?.desde||''; document.getElementById('t-vig-ate').value=v?.ate||''; }
 function preencherRegime(reg){
   document.getElementById('t-reg-escala').value=reg?.escala||'';
   document.getElementById('t-reg-jornadas').value=reg?.jornadas||'';
@@ -565,6 +574,7 @@ function _preencher(t,copia){
   nm.readOnly=trava; nm.style.background=trava?'#f5f7fa':'';
   document.getElementById('t-nome-trava').textContent=trava?`🔒 Nome travado: usado em ${u.ops} OP(s), ${u.func} funcionário(s) e ${u.esc} lançamento(s) de escala. Para mudar o nome, duplique e inative este.`:'';
   preencherRegime(t?regimeDoTurno(t):null);
+  preencherVigencia(t&&!copia?(t.calendario||{})._vigencia:null);
   if(!t) document.getElementById('t-resumo').style.display='none';
   buildCalendarioTurno(t||null);
   document.getElementById('modal-turno').classList.remove('hidden');
@@ -584,6 +594,7 @@ async function salvarTurno(){
   const atual=_editingTurnoId?_turnos.find(x=>x.id===_editingTurnoId):null;
   if(atual&&atual.nome!==nome&&emUso(atual)) return erro('Este turno está em uso; o nome não pode mudar.');
   const cal=getCalendarioFromForm();
+  if(cal._vigencia&&cal._vigencia.desde&&cal._vigencia.ate&&cal._vigencia.ate<cal._vigencia.desde) return erro('Vigência: a data "até" é antes da data "a partir de".');
   if(!DIAS_SEMANA.some(d=>cal[d].ativo&&cal[d].inicio&&cal[d].fim)) return erro('Informe o horário de pelo menos um dia.');
   const semHora=DIAS_SEMANA.filter(d=>cal[d].ativo&&!(cal[d].inicio&&cal[d].fim));
   if(semHora.length) return erro(`Dia marcado sem horário: ${semHora.join(', ')}. Informe o horário ou desmarque.`);

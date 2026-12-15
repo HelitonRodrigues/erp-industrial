@@ -758,8 +758,29 @@ function diasRodandoSecao(calendarioMes, secao) {
   return Math.max(0, dias - diasParadosDaSecao(calendarioMes, secao));
 }
 
+/* (15/12) VIGÊNCIA DO TURNO — turnos.html grava calendario._vigencia {desde, ate}.
+   Na troca de escala no meio do mês (6x1 até 13/12, 5x2 desde 14/12) cada dia usa o turno que vale NAQUELE dia:
+   o turno pedido, se vale no dia; senão o turno do mesmo nº (1º/2º/3º) com vigência que cobre o dia.
+   Vale para a seção do plano (turno 5x2) e para a OP (turno '1º - Manhã', '2º - Noite', '3º - Madrugada'). */
+let _TURNOS_TODOS = [];
+const _turnoNum = (n) => { const m = /^\s*(\d)\s*º/.exec(String(n || '')); return m ? m[1] : null; };
+const _turnoVale = (t, iso) => { const v = (t && t.calendario && t.calendario._vigencia) || {}; return (!v.desde || iso >= v.desde) && (!v.ate || iso <= v.ate); };
+function turnoNaData(nome, iso) {
+  const todos = _TURNOS_TODOS.length ? _TURNOS_TODOS : (state.turnosReais || []);
+  const t = todos.find((x) => x.nome === nome) || null;
+  if (t && _turnoVale(t, iso)) return t;
+  const k = _turnoNum(nome);
+  if (k) {
+    const alt = todos.filter((x) => x !== t && _turnoNum(x.nome) === k && x.calendario && x.calendario._vigencia && _turnoVale(x, iso));
+    if (alt.length) return alt.sort((a, b) => ((b.status || 'ativo') === 'ativo') - ((a.status || 'ativo') === 'ativo'))[0];
+  }
+  return t;
+}
+// turno da seção dia a dia (para calcHorasSecao)
+const turnoDaSecao = (secao) => (iso) => turnoNaData(secao && secao.turnoNome, iso);
+
 function calcHorasSecao(calendarioMes, turno, eficienciaPct, extrasPorDia, paradasHoras, horasDomingoEspecial) {
-  const refM = Number(turno && (turno.refeicao_min || turno.refeicaoMin)) || 0;
+  const tDe = typeof turno === 'function' ? turno : () => turno;   // (15/12) turno pode variar por dia (vigência)
   const extrasMins = Math.round((extrasPorDia || 0) * 60);
   let minsBrutos = 0, diasTrabalho = 0;
   Object.entries(calendarioMes || {}).forEach(([dateKey, estado]) => {
@@ -770,7 +791,9 @@ function calcHorasSecao(calendarioMes, turno, eficienciaPct, extrasPorDia, parad
       } else {
         const dow = new Date(dateKey + 'T12:00:00').getDay();
         const nomeDia = DIAS_SEMANA[dow];
-        const cal = (turno && turno.calendario) || {};
+        const tD = tDe(dateKey);
+        const refM = Number(tD && (tD.refeicao_min || tD.refeicaoMin)) || 0;
+        const cal = (tD && tD.calendario) || {};
         const diaInfo = cal[nomeDia];
         let mDia = 0; // sem expediente definido (ou dia inativo) = 0h, o turno simplesmente não roda
         if (diaInfo && diaInfo.ativo !== false && diaInfo.inicio && diaInfo.fim) {
@@ -1106,7 +1129,7 @@ function agregarProducaoPlanejada(s) {
 
   s.blocos.forEach((bloco) => {
     bloco.secoes.forEach((secao) => {
-      const turno = s.turnosReais.find((t) => t.nome === secao.turnoNome);
+      const turno = turnoDaSecao(secao);
       const paradasHoras = (secao.paradas || []).reduce((a, p) => a + (Number(p.horas) || 0), 0);
       const h = calcHorasSecao(s.calendario, turno, secao.eficiencia, secao.extras, paradasHoras, s.horasDomingoEspecial);
       // Simulação rápida: testar "e se eu desligasse esse turno", "reduzisse a disponibilidade em %",
@@ -4754,14 +4777,17 @@ function _realCapacidade() {
      com jornada cheia e zero apontado — a linha parada o dia todo é ociosidade, e sem
      isso ela simplesmente sumia da conta. */
   const cortePorTurno = {};
-  (real.ops || []).forEach((o) => { if (o.data && o.turno && !(cortePorTurno[o.turno] >= o.data)) cortePorTurno[o.turno] = o.data; });
+  // (15/12) casa OP × seção do plano pelo nº do turno (OP '1º - Manhã' = seção '1º - Manhã 5x2 | SEG - SEX (42h)')
+  const _kT = (n) => _turnoNum(n) || n, rotOP = {};
+  (real.ops || []).forEach((o) => { if (!o.turno) return; rotOP[_kT(o.turno)] = rotOP[_kT(o.turno)] || o.turno; if (o.data && !(cortePorTurno[_kT(o.turno)] >= o.data)) cortePorTurno[_kT(o.turno)] = o.data; });
   {
     (state.blocos || []).forEach((b) => (b.secoes || []).forEach((sc) => {
       if (!sc.turnoNome || sc.simuladoDesligado) return;
-      const corte = cortePorTurno[sc.turnoNome];
+      const corte = cortePorTurno[_kT(sc.turnoNome)];
       if (!corte) return;
-      const k = (b.linhaNome || '(sem nome)') + '|' + sc.turnoNome;
-      const x = g[k] = g[k] || { linha: b.linhaNome || '(sem nome)', turno: sc.turnoNome, dias: {} };
+      const tl = rotOP[_kT(sc.turnoNome)] || sc.turnoNome;
+      const k = (b.linhaNome || '(sem nome)') + '|' + tl;
+      const x = g[k] = g[k] || { linha: b.linhaNome || '(sem nome)', turno: tl, dias: {} };
       Object.entries(state.calendario || {}).forEach(([data, est]) => {
         if (data > corte || (est !== 'trabalha' && est !== 'domingo-especial')) return;
         if (!x.dias[data]) x.dias[data] = { ht: 0, hp: 0, ops: 0, lista: [], semOP: true };
@@ -4769,13 +4795,12 @@ function _realCapacidade() {
     }));
   }
   Object.values(g).forEach((x) => {
-    const turno = (state.turnosReais || []).find((t) => t.nome === x.turno) || null;
-    x.semCadastro = !turno;
+    x.semCadastro = !Object.keys(x.dias).some((dt) => turnoNaData(x.turno, dt));
     x.ht = 0; x.hp = 0; x.jornada = 0; x.apontJ = 0; x.he = 0; x.ociosa = 0; x.diasHE = []; x.diasParados = []; x.nDias = 0; x.ops = 0;
     Object.keys(x.dias).sort().forEach((data) => {
       const d = x.dias[data];
       const apont = d.ht + d.hp;
-      const jor = _jornadaDiaH(turno, data);
+      const jor = _jornadaDiaH(turnoNaData(x.turno, data), data);   // (15/12) turno que valia no dia
       d.jornada = jor; d.apont = apont;
       // apontamento vem com 2 casas (7,33 para 7h20): diferença menor que 0,01 h é arredondamento
       d.he = jor == null ? 0 : Math.max(0, apont - jor); if (d.he < 0.01) d.he = 0;
@@ -4962,7 +4987,7 @@ function _capListaOps(ops) {
 // Linha do tempo do turno no dia: cada OP numa faixa, paradas em âmbar sobre o trabalho
 function _capLinhaDoTempo(ops, data) {
   const turnoNome = ops[0] && ops[0].turno;
-  const t = (state.turnosReais || []).find((x) => x.nome === turnoNome);
+  const t = turnoNaData(turnoNome, data);
   const cal = t && t.calendario ? t.calendario[_capDiaSem(data)] : null;
   const min = (hh) => { const [h, m] = String(hh || '').split(':').map(Number); return isFinite(h) ? h * 60 + (m || 0) : null; };
   let ini = cal && cal.inicio ? min(cal.inicio) : null, fim = cal && cal.fim ? min(cal.fim) : null;
@@ -5012,7 +5037,7 @@ function _capTelaRecorte(nav) {
     { nDias: 0, jornada: 0, ht: 0, hp: 0, apont: 0, apontJ: 0, he: 0, ociosa: 0, par: 0 });
   let hePlan = 0, eficPlan = null;
   grupos.forEach((x) => (state.blocos || []).forEach((b) => (b.secoes || []).forEach((sc) => {
-    if ((b.linhaNome || '') === x.linha && sc.turnoNome === x.turno) { hePlan += (Number(sc.extras) || 0) * x.nDias; if (grupos.length === 1) eficPlan = (Number(sc.eficiencia) || 0) / 100; }
+    if ((b.linhaNome || '') === x.linha && (_turnoNum(sc.turnoNome) || sc.turnoNome) === (_turnoNum(x.turno) || x.turno)) { hePlan += (Number(sc.extras) || 0) * x.nDias; if (grupos.length === 1) eficPlan = (Number(sc.eficiencia) || 0) / 100; }
   })));
   const efic = T.apont > 0 ? T.ht / T.apont : null, ton = ops.reduce((a, o) => a + _capTon(o), 0);
   const kp = _capKpis([
@@ -5095,7 +5120,7 @@ function _capTelaOp(nav) {
   if (!o) return '<p class="cp-ajuda">OP não encontrada no mês carregado.</p>';
   const its = _capItens(o), ton = its.reduce((a, x) => a + x.ton, 0);
   const ht = Number(o.ht) || 0, hp = Number(o.hp) || 0;
-  const jor = _jornadaDiaH((state.turnosReais || []).find((t) => t.nome === o.turno), o.data);
+  const jor = _jornadaDiaH(turnoNaData(o.turno, o.data), o.data);
   const reprov = Number(o.sacos_reprovados) || 0, analise = Number(o.sacos_analise) || 0;
   const chaveLT = (o.linha || '') + '|' + (o.turno || '');
   const tabItens = `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Produto</th><th>Lote</th><th>Validade</th><th class="cp-num">Quantidade</th><th class="cp-num">Toneladas</th><th>Pallets</th><th class="cp-num">Sobra</th><th class="cp-num">Perda emb.</th><th class="cp-num">Horímetro</th><th class="cp-num">H.T item</th></tr></thead>
@@ -5489,11 +5514,11 @@ function renderCapacidadeRealizada(escopo) {
   // eficiência planejada de cada linha × turno (se o turno estiver no plano)
   const eficPlan = {}, hePlanDia = {};
   (state.blocos || []).forEach((b) => (b.secoes || []).forEach((sc) => {
-    const k = (b.linhaNome || '') + '|' + sc.turnoNome;
+    const k = (b.linhaNome || '') + '|' + (_turnoNum(sc.turnoNome) || sc.turnoNome);   // (15/12) casa pelo nº do turno
     eficPlan[k] = (Number(sc.eficiencia) || 0) / 100;
     hePlanDia[k] = Number(sc.extras) || 0;
   }));
-  lista.forEach((x) => { const k = x.linha + '|' + x.turno; x.noPlano = k in eficPlan; x.hePlan = (hePlanDia[k] || 0) * x.nDias; });
+  lista.forEach((x) => { const k = x.linha + '|' + (_turnoNum(x.turno) || x.turno); x.noPlano = k in eficPlan; x.hePlan = (hePlanDia[k] || 0) * x.nDias; });
   // cada linha de produção ganha uma cor: faixa no cabeçalho, borda à esquerda das linhas e total tingido
   const CORES_LP = [['#0369a1', '#e0f2fe'], ['#7c3aed', '#ede9fe'], ['#b45309', '#fef3c7'], ['#047857', '#d1fae5'], ['#be123c', '#ffe4e6'], ['#4338ca', '#e0e7ff']];
   const corLP = {};
@@ -5747,7 +5772,7 @@ function renderTotaisLinhas(r) {
   const det = (r && r.producao && r.producao.detalhes) || [];
   if (!(state.blocos || []).length) return '';
   const horasSec = (sec) => {
-    const turno = state.turnosReais.find((t) => t.nome === sec.turnoNome);
+    const turno = turnoDaSecao(sec);
     const h = calcHorasSecao(state.calendario, turno, sec.eficiencia, sec.extras, (sec.paradas || []).reduce((a, p) => a + (Number(p.horas) || 0), 0), state.horasDomingoEspecial);
     aplicarSimulacaoSecao(state.calendario, sec, h); return h;
   };
@@ -5956,7 +5981,7 @@ function renderEquipeSecao(bloco, secao) {
 }
 
 function renderSecao(bloco, secao) {
-  const turno = state.turnosReais.find((t) => t.nome === secao.turnoNome);
+  const turno = turnoDaSecao(secao);
   const paradasHoras = (secao.paradas || []).reduce((a, p) => a + (Number(p.horas) || 0), 0);
   const h = calcHorasSecao(state.calendario, turno, secao.eficiencia, secao.extras, paradasHoras, state.horasDomingoEspecial);
   aplicarSimulacaoSecao(state.calendario, secao, h);   // dias parados / desligado / % / horas: o cartão mostra o que a seção realmente tem
@@ -9172,7 +9197,7 @@ async function initCustoPrecificacao() {
     if (typeof _supabase !== 'undefined' && _supabase) {
       const [{ data: linhas }, { data: turnos }, { data: empresa }, { data: funcionarios }, { data: produtos }, { data: naturezas }, { data: centros }] = await Promise.all([
         _supabase.from('linhas_producao').select('*').eq('status', 'ativo'),
-        _supabase.from('turnos').select('*').eq('status', 'ativo'),
+        _supabase.from('turnos').select('*'),   // (15/12) TODOS: os inativos ainda valem nos dias da vigência deles (troca 6x1 → 5x2 no meio do mês)
         _supabase.from('empresa_config').select('nome_fantasia,razao_social,logo,cnpj,ie,cep,rua,numero,complemento,bairro,cidade,uf,telefone,email').limit(1).maybeSingle(),
         _supabase.from('funcionarios').select('id,nome,funcao,setor,linha,turno,status,_p:funcionarios_pessoal(custos)').eq('status', 'ativo').order('nome'),
         _supabase.from('produtos').select('nome,linhas,capacidades,unidade,centro_custo,emb_tipo,emb_qtd,status').eq('status', 'ativo').order('nome'),
@@ -9180,7 +9205,8 @@ async function initCustoPrecificacao() {
         _supabase.from('centros_custo').select('id,codigo,nome,tipo,status').eq('status', 'ativo').order('nome'),
       ]);
       state.linhasReais = linhas || [];
-      state.turnosReais = turnos || [];
+      _TURNOS_TODOS = turnos || [];
+      state.turnosReais = _TURNOS_TODOS.filter((t) => (t.status || 'ativo') === 'ativo');
       state.empresa = empresa || {};
       state.funcionariosReais = (funcionarios || []).map(f => { const p = (Array.isArray(f._p) ? f._p[0] : f._p) || {}; const c = p.custos ?? null; delete f._p; f.custos = c; return f; });
       state.produtosCadastro = produtos || [];
@@ -9374,7 +9400,7 @@ function _printCapacidade() {
   if (!state.blocos.length) return `<div class="secao"><h2>Capacidade — linhas, turnos e produtos</h2><p class="sub">Nenhuma linha configurada neste plano.</p></div>`;
   const blocosHtml = state.blocos.map((bloco) => {
     const secoesHtml = (bloco.secoes || []).map((secao) => {
-      const turno = state.turnosReais.find((t) => t.nome === secao.turnoNome);
+      const turno = turnoDaSecao(secao);
       const paradasHoras = (secao.paradas || []).reduce((a, p) => a + (Number(p.horas) || 0), 0);
       const h = calcHorasSecao(state.calendario, turno, secao.eficiencia, secao.extras, paradasHoras, state.horasDomingoEspecial);
       const comSim = aplicarSimulacaoSecao(state.calendario, secao, h);   // mesma regra do motor
@@ -9657,7 +9683,7 @@ function _capacidadeDados() {
   const fun = (id) => (state.funcionariosReais || []).find((x) => x.id === id) || null;
   const blocos = (state.blocos || []).map((bloco) => {
     const secoes = (bloco.secoes || []).map((secao) => {
-      const turno = (state.turnosReais || []).find((t) => t.nome === secao.turnoNome);
+      const turno = turnoDaSecao(secao);
       const paradasHoras = (secao.paradas || []).reduce((a, p) => a + (Number(p.horas) || 0), 0);
       const h = calcHorasSecao(state.calendario, turno, secao.eficiencia, secao.extras, paradasHoras, state.horasDomingoEspecial);
       const comSim = aplicarSimulacaoSecao(state.calendario, secao, h);
