@@ -38,10 +38,16 @@
     const tab = [...x.querySelectorAll('table')].find(t => /Pedido/i.test(t.textContent));
     const itens = tab ? [...tab.querySelectorAll('tr')].slice(1).map(tr => [...tr.children].map(c => c.textContent.trim()))
       .filter(r => r[0] && r[0] !== 'Total' && r.length >= 5).map(r => ({ pedido: r[0], cliente: r[1], qtd: r[2], kg: r[3], produto: r[4] })) : [];
+    /* (15/12) só vale o que está DENTRO do bloco "Pesagem Final" (até o PESO LÍQUIDO) e no formato certo.
+       Antes, com a pesagem final em branco, pegava a próxima DATA/HORA e o próximo "kg" da folha
+       (ticket 70854 / SEQ9J10 / A01MVM marcou carregado com o caminhão esperando na portaria). */
+    const iDH = iF >= 0 ? at('DATA/HORA', iF) : -1;
+    const fimOk = iDH > iF && (iL < 0 || iDH < iL) && /^\d{2}\/\d{2}\/\d{4}/.test(L[iDH + 1] || '') ? L[iDH + 1] : null;
+    const liqOk = iL >= 0 && /^[\d.,]+\s*kg\b/i.test(L[iL + 1] || '') && Number(String(L[iL + 1]).replace(/[^\d,]/g, '').replace(',', '.')) > 0 ? L[iL + 1] : null;
     return {
       ticket: id, placa: dep('PLACA'), motorista: dep('MOTORISTA'), status: dep('STATUS'),
-      fim: iF >= 0 ? dep('DATA/HORA', iF) : null,
-      liq: iL >= 0 ? (L.slice(iL + 1, iL + 4).find(s => /kg/i.test(s)) || null) : null,
+      fim: fimOk && liqOk ? fimOk : null,   // sem peso líquido de verdade = ainda pesando (o ERP lê de novo na próxima)
+      liq: liqOk,
       anot: iA >= 0 ? L.slice(iA + 1).filter(s => !/Portal de Relat|©/.test(s)).join(' | ').slice(0, 500) : '',
       itens,
     };
@@ -72,15 +78,15 @@
     };
     await Promise.all([1, 2, 3, 4].map(trabalhador));
 
-    let tot = { tickets: 0, marcados: 0, corrigidos: 0 };
+    let tot = { tickets: 0, marcados: 0, corrigidos: 0, port: 0 };
     for (let i = 0; i < lidos.length; i += 30) {
       const j = await rpc('sync_balanca', { p_token: TOKEN, p_tickets: lidos.slice(i, i + 30) });
-      tot.tickets += j.tickets || 0; tot.marcados += j.marcados || 0; tot.corrigidos += j.corrigidos || 0;
+      tot.tickets += j.tickets || 0; tot.marcados += j.marcados || 0; tot.corrigidos += j.corrigidos || 0; tot.port += j.na_portaria || 0;
     }
     const pesando = lidos.filter(t => !/\d{2}\/\d{2}\/\d{4}/.test(t.fim || '')).length;
     const hora = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
     faixa(`✓ Balança às ${hora} — ${tot.tickets} ticket(s) novo(s) · ${tot.marcados} pedido(s) carregado(s)` +
-      (tot.corrigidos ? ` · ${tot.corrigidos} data(s) corrigida(s)` : '') + (pesando ? ` · ${pesando} ainda sem pesagem final` : '') +
+      (tot.corrigidos ? ` · ${tot.corrigidos} data(s) corrigida(s)` : '') + (pesando ? ` · ${pesando} ainda sem pesagem final` : '') + (tot.port ? ` · ${tot.port} com o caminhão ainda esperando na portaria (não marcado)` : '') +
       (erros ? ` · ${erros} com erro` : ''), '#15803D');
   };
   setTimeout(() => rodar().catch(e => faixa('✕ Balança: ' + e.message, '#E5484D')), 600);
