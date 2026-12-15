@@ -1,93 +1,179 @@
-// Silicate — lê os TICKETS DE PESAGEM do Portal de Relatórios (balança) e dá baixa na Programação de Cargas.
-// Só roda quando a extensão abre a consulta com #erp (depois do Salescode). Abrir a consulta na mão não faz nada.
-// Ticket com pesagem final = pedidos do ticket CARREGADOS, com a data/hora da pesagem final.
-(() => {
-  if (location.hash !== '#erp') return;
-  const TOKEN = 'COLE_O_TOKEN_AQUI';
-  const BASE = 'https://zodgbitbflkepbszshmu.supabase.co/rest/v1/rpc/';
-  const ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpvZGdiaXRiZmxrZXBic3pzaG11Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzYwNjYwNjgsImV4cCI6MjA5MTY0MjA2OH0.iWROA5X7CkxOunt7Cn46wWODa7SQ5nU8OJcD52NhCgA';
-  const DIAS = 7;   // olha os tickets dos últimos 7 dias (só abre a impressão dos que o ERP ainda não tem)
+/* ═══════════════════════════════════════════════════════════════════
+   js/balanca.js — leitura direta do indicador de pesagem da portaria
+   (Weightech WT3000-i → serial → USB no PC da portaria), pelo próprio navegador
+   (Web Serial: Chrome/Edge no computador). No celular não aparece nada.
 
-  const faixa = (txt, cor) => {
-    let el = document.getElementById('silicate-erp-faixa');
-    if (!el) {
-      el = document.createElement('div'); el.id = 'silicate-erp-faixa';
-      el.style.cssText = 'position:fixed;top:12px;right:12px;z-index:2147483647;padding:14px 18px;border-radius:12px;font:700 15px/1.35 system-ui,Segoe UI,Arial;color:#fff;box-shadow:0 8px 24px rgba(0,0,0,.25);max-width:440px;cursor:pointer';
-      el.title = 'clique para fechar'; el.onclick = () => el.remove();
-      document.body.appendChild(el);
-    }
-    el.style.background = cor; el.textContent = txt;
-  };
-  const rpc = async (fn, corpo) => {
-    const r = await fetch(BASE + fn, { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: ANON, Authorization: 'Bearer ' + ANON }, body: JSON.stringify(corpo) });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.message || ('HTTP ' + r.status));
-    return j;
-  };
-  const dma = d => d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
-  const doc = h => new DOMParser().parseFromString(h, 'text/html');
-  const ehLogin = d => !d.querySelector('a[href*="/ticket/impressao/"]') && !!d.querySelector('input[type=password]');
+   • Indicador em transmissão contínua, 9600 8N1, linha tipo:  "ST,GS,+  21200  kg"
+       ST = estável · US = em movimento · GS = bruto · NT = líquido · sinal · valor · unidade
+   • Só UMA aba consegue abrir a porta. A primeira aba aberta vira a "dona" da porta
+     (Web Locks) e repassa o peso para as outras abas do mesmo PC (BroadcastChannel).
+     Fechou a aba dona? A próxima assume sozinha.
+   • A primeira vez em cada PC alguém toca em "🔌 Conectar balança" e escolhe a porta COM;
+     depois o navegador lembra e conecta sozinho.
+   • Ao lado dos campos de peso aparece o peso ao vivo + "⚖️ Usar peso da balança".
+     Digitar o peso: Supervisor/Admin (SGR, SADM, ADM) e porteiros (PRT, PRE) — desde 05/12/2026 o porteiro
+     pode digitar tara/bruto quando o indicador não manda o sinal (antes era só pelo cabo).
+   ═══════════════════════════════════════════════════════════════════ */
+(function(){
+  const TEM=('serial' in navigator)&&!!window.BroadcastChannel;
+  const CANAL='erp-balanca',LOCK='erp-balanca-porta';
+  const CFG={baudRate:9600,dataBits:8,parity:'none',stopBits:1,bufferSize:4096};
+  let lido=null;            // {kg, estavel, liquido, ts}
+  let estado=TEM?'iniciando':'sem-suporte';   // iniciando | sem-porta | lendo | sem-sinal | erro | sem-suporte
+  let erroMsg='';
+  let lider=false,porta=null,leitor=null,abrindo=false;
+  const ouvintes=new Set();
+  const bc=TEM?new BroadcastChannel(CANAL):null;
 
-  // impressão do ticket → {ticket, placa, motorista, status, fim, liq, anot, itens:[{pedido,cliente,qtd,kg,produto}]}
-  const lerTicket = (html, id) => {
-    const x = doc(html); x.querySelectorAll('script,style').forEach(e => e.remove());
-    const L = x.body.textContent.split('\n').map(s => s.trim()).filter(Boolean);
-    const at = (k, de = 0) => { for (let i = de; i < L.length; i++) if (L[i].toUpperCase() === k) return i; return -1; };
-    const dep = (k, de = 0) => { const i = at(k, de); return i >= 0 ? L[i + 1] : null; };
-    const iF = at('PESAGEM FINAL'), iL = at('PESO LÍQUIDO'), iA = at('ANOTAÇÃO');
-    const tab = [...x.querySelectorAll('table')].find(t => /Pedido/i.test(t.textContent));
-    const itens = tab ? [...tab.querySelectorAll('tr')].slice(1).map(tr => [...tr.children].map(c => c.textContent.trim()))
-      .filter(r => r[0] && r[0] !== 'Total' && r.length >= 5).map(r => ({ pedido: r[0], cliente: r[1], qtd: r[2], kg: r[3], produto: r[4] })) : [];
-    /* (15/12) só vale o que está DENTRO do bloco "Pesagem Final" (até o PESO LÍQUIDO) e no formato certo.
-       Antes, com a pesagem final em branco, pegava a próxima DATA/HORA e o próximo "kg" da folha
-       (ticket 70854 / SEQ9J10 / A01MVM marcou carregado com o caminhão esperando na portaria). */
-    const iDH = iF >= 0 ? at('DATA/HORA', iF) : -1;
-    const fimOk = iDH > iF && (iL < 0 || iDH < iL) && /^\d{2}\/\d{2}\/\d{4}/.test(L[iDH + 1] || '') ? L[iDH + 1] : null;
-    const liqOk = iL >= 0 && /^[\d.,]+\s*kg\b/i.test(L[iL + 1] || '') && Number(String(L[iL + 1]).replace(/[^\d,]/g, '').replace(',', '.')) > 0 ? L[iL + 1] : null;
-    return {
-      ticket: id, placa: dep('PLACA'), motorista: dep('MOTORISTA'), status: dep('STATUS'),
-      fim: fimOk && liqOk ? fimOk : null,   // sem peso líquido de verdade = ainda pesando (o ERP lê de novo na próxima)
-      liq: liqOk,
-      anot: iA >= 0 ? L.slice(iA + 1).filter(s => !/Portal de Relat|©/.test(s)).join(' | ').slice(0, 500) : '',
-      itens,
-    };
-  };
+  const avisa=()=>ouvintes.forEach(f=>{try{f(lido,estado);}catch(e){}});
+  const setEstado=(e,m)=>{estado=e;erroMsg=m||'';if(lider&&bc)bc.postMessage({t:'estado',estado,erroMsg});avisa();};
 
-  const rodar = async () => {
-    if (ehLogin(document)) return faixa('Faça login no Portal da balança e clique de novo no ícone do ERP.', '#D98E04');
-    faixa('Balança: procurando tickets…', '#042D4D');
-    const csrf = document.querySelector('input[name=_csrf]')?.value || '';
-    const hoje = new Date(), ini = new Date(); ini.setDate(ini.getDate() - DIAS);
-    const corpo = new URLSearchParams({ ticket: '', status: '', motorista: '', placa: '', cliente: '', pedido: '', inicio: dma(ini), fim: dma(hoje), _csrf: csrf });
-    const lista = doc(await fetch(location.pathname, { method: 'POST', credentials: 'include', body: corpo }).then(r => r.text()));
-    if (ehLogin(lista)) return faixa('Faça login no Portal da balança e clique de novo no ícone do ERP.', '#D98E04');
-    const ids = [...new Set([...lista.querySelectorAll('a[href*="/ticket/impressao/"]')].map(a => a.getAttribute('href').split('/').pop()))];
-    if (!ids.length) return faixa(`Balança: nenhum ticket nos últimos ${DIAS} dias.`, '#D98E04');
+  /* "ST,GS,+  21200  kg" → {kg:21200, estavel:true, liquido:false} */
+  function interpretar(l){
+    const m=String(l).match(/(ST|US|OL)\s*,\s*(GS|NT|TR)\s*,\s*([+-])\s*([\d.,]+)\s*(kg|t|g)?/i);
+    if(!m)return null;
+    let v=Number(m[4].replace(',','.'));if(!isFinite(v))return null;
+    const u=(m[5]||'kg').toLowerCase();if(u==='t')v*=1000;if(u==='g')v/=1000;
+    if(m[3]==='-')v=-v;
+    return {kg:Math.round(v*1000)/1000,estavel:m[1].toUpperCase()==='ST',liquido:m[2].toUpperCase()==='NT',sobrecarga:m[1].toUpperCase()==='OL',ts:Date.now()};
+  }
 
-    const novos = await rpc('balanca_novos', { p_token: TOKEN, p_tickets: ids });
-    if (!novos.length) return faixa(`✓ Balança em dia — ${ids.length} tickets, nenhum novo.`, '#15803D');
-
-    const lidos = []; let feitos = 0, erros = 0; const fila = novos.slice();
-    const trabalhador = async () => {
-      while (fila.length) {
-        const id = fila.shift();
-        try { lidos.push(lerTicket(await fetch('/relatorio/ticket/impressao/' + id, { credentials: 'include' }).then(r => r.text()), id)); }
-        catch (e) { erros++; }
-        faixa(`Balança: lendo tickets ${++feitos}/${novos.length}…`, '#042D4D');
+  async function abrirEler(){
+    if(!lider||abrindo||porta)return;
+    abrindo=true;
+    try{
+      const ps=await navigator.serial.getPorts();
+      if(!ps.length){setEstado('sem-porta');return;}
+      porta=ps[0];
+      await porta.open(CFG);
+      setEstado('lendo');
+      const dec=new TextDecoder();let buf='';
+      while(porta&&porta.readable){
+        leitor=porta.readable.getReader();
+        try{
+          for(;;){const {value,done}=await leitor.read();if(done)break;
+            buf+=dec.decode(value,{stream:true});
+            const partes=buf.split(/\r?\n|\r/);buf=partes.pop();if(buf.length>500)buf='';
+            for(const p of partes){const r=interpretar(p);if(r){lido=r;if(estado!=='lendo')setEstado('lendo');bc.postMessage({t:'peso',r});avisa();}}
+          }
+        }finally{try{leitor.releaseLock();}catch(e){}}
       }
-    };
-    await Promise.all([1, 2, 3, 4].map(trabalhador));
-
-    let tot = { tickets: 0, marcados: 0, corrigidos: 0, port: 0 };
-    for (let i = 0; i < lidos.length; i += 30) {
-      const j = await rpc('sync_balanca', { p_token: TOKEN, p_tickets: lidos.slice(i, i + 30) });
-      tot.tickets += j.tickets || 0; tot.marcados += j.marcados || 0; tot.corrigidos += j.corrigidos || 0; tot.port += j.na_portaria || 0;
+    }catch(e){
+      const m=String(e&&e.message||e);
+      setEstado('erro',/open/i.test(m)?'A porta da balança está em uso por outro programa (ou outra aba fora do ERP). Feche e tente de novo.':m);
+    }finally{
+      try{if(porta)await porta.close();}catch(e){}
+      porta=null;leitor=null;abrindo=false;
+      if(lider)setTimeout(abrirEler,4000);   // cabo caiu / porta ocupada → tenta de novo
     }
-    const pesando = lidos.filter(t => !/\d{2}\/\d{2}\/\d{4}/.test(t.fim || '')).length;
-    const hora = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-    faixa(`✓ Balança às ${hora} — ${tot.tickets} ticket(s) novo(s) · ${tot.marcados} pedido(s) carregado(s)` +
-      (tot.corrigidos ? ` · ${tot.corrigidos} data(s) corrigida(s)` : '') + (pesando ? ` · ${pesando} ainda sem pesagem final` : '') + (tot.port ? ` · ${tot.port} com o caminhão ainda esperando na portaria (não marcado)` : '') +
-      (erros ? ` · ${erros} com erro` : ''), '#15803D');
-  };
-  setTimeout(() => rodar().catch(e => faixa('✕ Balança: ' + e.message, '#E5484D')), 600);
+  }
+
+  if(TEM){
+    bc.onmessage=ev=>{const d=ev.data||{};
+      if(d.t==='peso'){lido=d.r;if(estado!=='lendo'){estado='lendo';}avisa();}
+      else if(d.t==='estado'&&!lider){estado=d.estado;erroMsg=d.erroMsg||'';avisa();}
+      else if(d.t==='ping'&&lider){bc.postMessage({t:'estado',estado,erroMsg});if(lido)bc.postMessage({t:'peso',r:lido});}
+      else if(d.t==='tentar'&&lider){abrirEler();}
+    };
+    if(navigator.locks){
+      navigator.locks.request(LOCK,{mode:'exclusive'},()=>{lider=true;abrirEler();return new Promise(()=>{});});
+      setTimeout(()=>{if(!lider)bc.postMessage({t:'ping'});},300);
+    }else{lider=true;abrirEler();}
+    navigator.serial.addEventListener('connect',()=>{if(lider)abrirEler();else bc.postMessage({t:'tentar'});});
+    // sem leitura nova há 3 s → "sem sinal"
+    setInterval(()=>{if(estado==='lendo'&&(!lido||Date.now()-lido.ts>3000)){estado='sem-sinal';avisa();}
+      else if(estado==='sem-sinal'&&lido&&Date.now()-lido.ts<=3000){estado='lendo';avisa();}},1000);
+  }
+
+  /* quem pode digitar o peso na mão (balança fora do ar): só supervisor/admin */
+  // (05/12) porteiros (PRT, PRE) também digitam tara/bruto — não dependem só do sinal do indicador
+  const LIBERA=['SGR','SADM','ADM','PRT','PRE'];
+  function podeDigitar(){try{const u=typeof getUser==='function'?getUser():null;return !!u&&LIBERA.includes(u.perfil);}catch(e){return false;}}
+
+  /* precisa de um toque do usuário (o navegador pede para escolher a porta COM) */
+  async function conectar(){
+    if(!TEM)return;
+    try{await navigator.serial.requestPort();}catch(e){return;}
+    if(lider)abrirEler();else bc.postMessage({t:'tentar'});
+  }
+
+  /* ── quadrinho ao lado do campo de peso ── */
+  const CSS=`.bal-w{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px;padding:8px 10px;border-radius:12px;border:1.5px solid #e2e8f0;background:#f8fafc;font-family:inherit}
+  .bal-w .bal-v{font-size:22px;font-weight:900;color:#042D4D;font-variant-numeric:tabular-nums;min-width:120px}
+  .bal-w .bal-s{font-size:11px;font-weight:800;border-radius:99px;padding:3px 9px;background:#fef3c7;color:#92400e}
+  .bal-w .bal-s.ok{background:#dcfce7;color:#166534}.bal-w .bal-s.off{background:#f1f5f9;color:#64748b}.bal-w .bal-s.er{background:#fee2e2;color:#991b1b}
+  .bal-w button{margin-left:auto;border:0;border-radius:10px;padding:10px 14px;font-family:inherit;font-weight:800;font-size:14px;cursor:pointer;background:#16a34a;color:#fff;white-space:nowrap}
+  .bal-w button:disabled{background:#cbd5e1;color:#64748b;cursor:default}
+  .bal-w button.cx{background:#042D4D;color:#d9f99d}
+  .bal-w .bal-m{flex-basis:100%;font-size:12px;color:#991b1b}
+  .bal-w .bal-d{flex-basis:100%;font-size:12px;font-weight:700;color:#475569}
+  input.bal-lock{background:#f1f5f9 !important;color:#042D4D !important;cursor:not-allowed;caret-color:transparent}
+  .bal-w.pisca{border-color:#16a34a;box-shadow:0 0 0 3px #bbf7d0}`;
+  function css(){if(document.getElementById('css-balanca'))return;const s=document.createElement('style');s.id='css-balanca';s.textContent=CSS;document.head.appendChild(s);}
+  const fmt=(kg,t)=>t?(kg/1000).toLocaleString('pt-BR',{minimumFractionDigits:3,maximumFractionDigits:3}):Math.round(kg).toLocaleString('pt-BR');
+
+  function travar(inp,w,txt){
+    if(podeDigitar())return;
+    inp.readOnly=true;inp.classList.add('bal-lock');inp.setAttribute('inputmode','none');
+    if(!inp.dataset.balPh)inp.dataset.balPh=inp.placeholder||'';inp.placeholder='peso só pela balança';
+    inp.title='O peso vem só da balança — toque em "⚖️ Usar peso da balança"';
+    const d=document.createElement('div');d.className='bal-d';d.textContent=txt;w.appendChild(d);
+    inp.addEventListener('mousedown',()=>{w.classList.add('pisca');setTimeout(()=>w.classList.remove('pisca'),900);});
+  }
+  function widget(inp,emT){
+    if(!inp||inp.dataset.bal)return;
+    inp.dataset.bal='1';css();
+    if(!TEM){   // celular / navegador sem porta serial: porteiro não consegue pesar aqui
+      if(podeDigitar())return;
+      const w=document.createElement('div');w.className='bal-w';
+      const par=inp.parentElement;
+      if(par&&getComputedStyle(par).display.includes('flex')&&par.children.length>1)par.after(w);else inp.after(w);
+      w.innerHTML='<span style="font-size:18px;">⚖️</span>';
+      travar(inp,w,'A pesagem só pode ser feita no computador da portaria (Chrome ou Edge), ligado na balança.');
+      return;
+    }
+    const w=document.createElement('div');w.className='bal-w';
+    const par=inp.parentElement;
+    if(par&&getComputedStyle(par).display.includes('flex')&&par.children.length>1)par.after(w);else inp.after(w);
+    w.innerHTML='<span style="font-size:18px;">⚖️</span><span class="bal-v">—</span><span class="bal-s off"></span><button type="button"></button><div class="bal-m" style="display:none;"></div>';
+    const eV=w.querySelector('.bal-v'),eS=w.querySelector('.bal-s'),b=w.querySelector('button'),eM=w.querySelector('.bal-m');
+    b.onclick=()=>{
+      if(b.dataset.m==='cx'){conectar();return;}
+      if(!lido||!lido.estavel||lido.kg<=0||Date.now()-lido.ts>3000)return;
+      inp.value=emT?(inp.type==='number'?(lido.kg/1000).toFixed(3):fmt(lido.kg,true)):String(Math.round(lido.kg));   // campo numérico usa ponto
+      inp.dataset.balKg=String(lido.kg);
+      inp.dispatchEvent(new Event('input',{bubbles:true}));inp.dispatchEvent(new Event('change',{bubbles:true}));
+      inp.focus();
+    };
+    const pinta=()=>{
+      if(!w.isConnected){ouvintes.delete(pinta);return;}
+      const fresco=lido&&Date.now()-lido.ts<3000;
+      let v='—',st='',cls='off',modo='',dis=true,msg='';
+      if(estado==='sem-porta'){st='balança não conectada';modo='cx';dis=false;}
+      else if(estado==='erro'){st='erro na balança';cls='er';msg=erroMsg;modo='cx';dis=false;}
+      else if(estado==='iniciando'){st='procurando a balança…';}
+      else if(!fresco){st='balança sem sinal';cls='er';}
+      else{v=fmt(lido.kg,emT)+(emT?' t':' kg');modo='usa';
+        if(lido.sobrecarga){st='SOBRECARGA';cls='er';}
+        else if(!lido.estavel){st='em movimento…';cls='';}
+        else if(lido.kg<=0){st='balança vazia';}
+        else{st='ESTÁVEL'+(lido.liquido?' · líquido':'');cls='ok';dis=false;}}
+      eV.textContent=v;eS.textContent=st;eS.className='bal-s '+cls;
+      b.style.display=modo?'':'none';b.dataset.m=modo;b.className=modo==='cx'?'cx':'';
+      b.textContent=modo==='cx'?'🔌 Conectar balança':'⚖️ Usar peso da balança';b.disabled=dis;
+      eM.style.display=msg?'':'none';eM.textContent=msg;
+    };
+    ouvintes.add(pinta);pinta();
+    travar(inp,w,'Peso só pela balança: espere ficar ESTÁVEL e toque em "⚖️ Usar peso da balança".');
+  }
+
+  /* liga o quadrinho em todo campo da lista assim que ele aparece na tela (janelas fixas ou criadas na hora) */
+  let campos={};
+  function procurar(){for(const id in campos){const e=document.getElementById(id);if(e&&!e.dataset.bal)widget(e,campos[id]==='t');}}
+  function ligar(mapa){
+    campos=Object.assign(campos,mapa||{});procurar();
+    let tm=null;new MutationObserver(()=>{clearTimeout(tm);tm=setTimeout(procurar,80);}).observe(document.body,{childList:true,subtree:true});
+  }
+
+  window.Balanca={ligar,conectar,widget,on:f=>{ouvintes.add(f);return ()=>ouvintes.delete(f);},atual:()=>lido,estado:()=>estado,interpretar,podeDigitar,suportado:TEM};
 })();
