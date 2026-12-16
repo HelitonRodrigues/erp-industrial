@@ -1715,3 +1715,13 @@ async function fotoParaDataUrl(src) {
   // alert() de qualquer tela vira modal do sistema (não trava a página, só informa)
   window.alert = function (m) { window.erpAlert(String(m == null ? '' : m)); };
 })();
+
+/* (15/12/2026) CONSULTA GERAL: usuário sem nenhuma permissão de gravar (perfil CNS) fica em modo consulta em
+   TODAS as telas — js/somente-leitura.js bloqueia gravações no banco e esconde botões. Os demais não mudam. */
+(function () {
+  try {
+    if (typeof document === 'undefined' || document.querySelector('script[data-mod="*"]')) return;
+    const s = document.createElement('script'); s.src = 'js/somente-leitura.js'; s.dataset.mod = '*';
+    (document.head || document.documentElement).appendChild(s);
+  } catch (e) {}
+})();

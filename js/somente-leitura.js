@@ -4,19 +4,41 @@
    Perfil que só VÊ o módulo (ex.: LGP — Logística): nada grava no banco, mesmo que algum botão
    escape das travas da tela. Bloqueia insert/update/delete/upsert, RPCs que gravam e upload no Storage.
    Liberado: leituras, auditoria (log de acesso) e fila de impressão (imprimir é consulta).
-   Incluir DEPOIS de js/supabase.js e js/utils.js. */
+   Incluir DEPOIS de js/supabase.js e js/utils.js.
+   (15/12) data-mod="*" = CONSULTA GERAL: o js/utils.js carrega este arquivo em TODAS as telas; só liga para
+   usuário que não tem NENHUMA permissão de gravar no ERP inteiro (perfil CNS — Consulta, ex.: João Lucas).
+   Quem grava qualquer coisa em qualquer módulo não é afetado. */
 (function () {
   if (typeof checkPerm !== 'function' || typeof _supabase === 'undefined') return;
+  if (window.__somenteLeitura) return;   // já ligado por outra tag nesta tela
   const tag = document.currentScript || {}, ds = tag.dataset || {};
   const MOD = ds.mod || 'portaria';
-  if (!checkPerm(MOD, 'view')) return;
-  if (['create', 'edit', 'delete'].some(a => checkPerm(MOD, a))) return;   // quem grava alguma coisa: tela normal
+  const GRAVA = ['create', 'edit', 'delete', 'aprovar', 'assinar', 'cancelar', 'finalizar'];
+  if (MOD === '*') {
+    const u = (typeof getUser === 'function' && getUser()) || null;
+    if (!u || (typeof PERFIS_ADMIN !== 'undefined' && PERFIS_ADMIN.includes(u.perfil))) return;
+    const P = u.permissoes || {};
+    if (!Object.keys(P).length) return;
+    const grava = Object.values(P).some(m => m && (GRAVA.some(a => m[a]) || Object.values(m.abas || {}).some(t => t && GRAVA.some(a => t[a]))));
+    if (grava) return;
+  } else {
+    if (!checkPerm(MOD, 'view')) return;
+    if (['create', 'edit', 'delete'].some(a => checkPerm(MOD, a))) return;   // quem grava alguma coisa: tela normal
+  }
   window.__somenteLeitura = true;
 
   const LIVRES = ['auditoria', 'impressao_fila'];
-  const RPC_LEITURA = ['portaria_clientes', 'estacoes_status'].concat(String(ds.rpc || '').split(',').map(x => x.trim()).filter(Boolean));
-  let _ultAviso = 0;
-  const aviso = () => { if (Date.now() - _ultAviso < 4000) return; _ultAviso = Date.now(); try { toast('Usuário de consulta: só visualizar — não pode incluir, editar nem excluir.', 'warning'); } catch (e) {} };
+  // RPCs que só LEEM (liberadas). Qualquer outra RPC é bloqueada no modo consulta.
+  const RPC_LEITURA = ['portaria_clientes', 'estacoes_status', 'prog_planos', 'prog_publico', 'prog_tg_status', 'branding_publico', 'turnos_publico',
+    'rep_contas_listar', 'felis_resumo', 'painel_tv_dados', 'painel_tv_config_ler', 'email_do_login', 'backup_info', 'backup_arquivos', 'backup_ler',
+    'backup_estrutura', 'backup_banco_vazio', 'totem_pallet_por_rotulo', 'reclamacao_consultar', 'manifestacao_consultar', 'rastreio_por_ordem',
+    'rastreio_por_data_numero', 'rastreio_por_codigo', 'mp_saldos', 'mp_lotes_status', 'mp_extrato', 'funcionarios_custo_hora', 'carregamento_por_ordem',
+    'bpf_pessoas_pop', 'bpf_integracao_info', 'lab_rotulo_pallet', 'epi_qr', 'dos_lote', 'dos_busca', 'dos_recall_simulado', 'dos_pessoa', 'dos_periodo',
+    'dos_mp', 'dos_lote_extra', 'dos_equipamento', 'dos_cliente_extra', 'dos_cliente', 'dos_carga_docs', 'dos_carga'].concat(String(ds.rpc || '').split(',').map(x => x.trim()).filter(Boolean));
+  let _ultAviso = 0, _ultToque = 0;
+  // aviso só quando o bloqueio vem de um clique/tecla da pessoa (gravações automáticas ao abrir a tela ficam caladas)
+  ['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, () => { _ultToque = Date.now(); }, true));
+  const aviso = () => { if (Date.now() - _ultToque > 3000) return; if (Date.now() - _ultAviso < 4000) return; _ultAviso = Date.now(); try { toast('Usuário de consulta: só visualizar — não pode incluir, editar nem excluir.', 'warning'); } catch (e) {} };
   const ERRO = { data: null, error: { message: 'Usuário de consulta (somente visualizar).', code: 'SOMENTE_LEITURA' }, count: null, status: 403 };
   // resposta falsa encadeável: .eq().select().single()… e no fim devolve o erro
   const negado = () => new Proxy(function () {}, {
