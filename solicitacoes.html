@@ -1609,8 +1609,8 @@ function nfRender(){
     const blocoSobra=it.itemId&&sobra>0?`<div style="margin-top:8px;background:#fffbeb;border:1.5px solid #fcd34d;border-radius:10px;padding:8px 10px;">
         <div style="font-size:12px;font-weight:800;color:#92400e;margin-bottom:6px;">${qShow(sobra)} ${_nfEsc(it.un)} sem pedido/solicitação — diga para onde vai o custo</div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-          <select class="form-input" onchange="nfSetItem('${it.uid}','natId',this.value)">${_nfOptsNat(it.natId)}</select>
-          <select class="form-input" onchange="nfSetItem('${it.uid}','ccId',this.value)">${_nfOptsCc(it.ccId)}</select>
+          <select class="form-input" data-busca onchange="nfSetItem('${it.uid}','natId',this.value)">${_nfOptsNat(it.natId)}</select>
+          <select class="form-input" data-busca onchange="nfSetItem('${it.uid}','ccId',this.value)">${_nfOptsCc(it.ccId)}</select>
         </div></div>`:'';
     return `<div style="border:1.5px solid ${excesso?'#fca5a5':'#e2e8f0'};border-radius:12px;padding:10px 12px;margin-bottom:10px;background:#fff;">
       <div style="display:grid;grid-template-columns:2.4fr .8fr 1fr 1fr auto;gap:8px;align-items:end;">
@@ -1642,6 +1642,7 @@ function nfRender(){
       <button class="btn btn-secondary" onclick="closeModal('m-nf')">Cancelar</button>
       <button class="btn btn-primary" id="nf-btn-salvar" style="background:#16a34a;" onclick="nfSalvar()">✅ Lançar nota</button>
     </div>`;
+  el.querySelectorAll('select[data-busca]').forEach(selBusca);
   nfRenderTotais();
 }
 async function nfSalvar(){
@@ -2333,6 +2334,7 @@ function abrirAddProduto(){
   document.getElementById('add-prod-sel').textContent='Selecione um produto acima';
   document.getElementById('add-prod-cc').innerHTML='<option value="">Centro de Custo</option>'+_centrosCusto.map(c=>`<option value="${c.id}">${c.codigo?c.codigo+' - ':''}${c.nome}</option>`).join('');
   document.getElementById('add-prod-nat').innerHTML='<option value="">Natureza</option>'+_naturezas.map(n=>`<option value="${n.id}">${n.codigo?n.codigo+' - ':''}${n.nome}</option>`).join('');
+  selBusca(document.getElementById('add-prod-cc'));selBusca(document.getElementById('add-prod-nat'));
   filtrarAddProduto();
   document.getElementById('m-add-produto').classList.remove('hidden');
   setTimeout(()=>document.getElementById('add-prod-busca').focus(),100);
@@ -2351,8 +2353,39 @@ function editarSolProduto(idx){
   document.getElementById('add-prod-nat').innerHTML='<option value="">Natureza</option>'+_naturezas.map(n=>`<option value="${n.id}">${n.codigo?n.codigo+' - ':''}${n.nome}</option>`).join('');
   document.getElementById('add-prod-cc').value=p.centro_custo_id||'';
   document.getElementById('add-prod-nat').value=p.natureza_id||'';
+  selBusca(document.getElementById('add-prod-cc'));selBusca(document.getElementById('add-prod-nat'));
   filtrarAddProduto();
   document.getElementById('m-add-produto').classList.remove('hidden');
+}
+// ── Busca digitando em selects longos (Centro de Custo / Natureza) ──
+function _selNorm(t){return String(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();}
+function selBusca(sel){
+  if(!sel)return;
+  sel._all=Array.from(sel.options).map(o=>({v:o.value,t:o.textContent}));
+  let inp=sel._buscaInp;
+  if(!inp){
+    inp=document.createElement('input');
+    inp.type='search';inp.className='form-input';inp.autocomplete='off';
+    inp.placeholder='🔍 Digite código ou nome para buscar…';
+    inp.style.cssText='margin-bottom:4px;font-size:13px;';
+    sel.parentNode.insertBefore(inp,sel);sel._buscaInp=inp;
+    inp.addEventListener('input',()=>_selFiltrar(sel,inp.value));
+    inp.addEventListener('keydown',e=>{
+      if(e.key==='Enter'){e.preventDefault();const o=Array.from(sel.options).find(x=>x.value);if(o){sel.value=o.value;sel.dispatchEvent(new Event('change',{bubbles:true}));}}
+    });
+  }
+  inp.value='';
+}
+function _selFiltrar(sel,q){
+  const atual=sel.value,ws=_selNorm(q).split(/\s+/).filter(Boolean);
+  const ph=sel._all.filter(o=>!o.v);
+  const hit=sel._all.filter(o=>o.v&&ws.every(w=>_selNorm(o.t).includes(w)));
+  let lista=hit;
+  if(atual&&!hit.some(o=>o.v===atual)){const cur=sel._all.find(o=>o.v===atual);if(cur)lista=[cur,...hit];}
+  const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  sel.innerHTML=ph.map(o=>`<option value="">${ws.length?(hit.length?hit.length+' encontrado(s) — escolha':'Nada encontrado'):esc(o.t)}</option>`).join('')+lista.map(o=>`<option value="${esc(o.v).replace(/"/g,'&quot;')}">${esc(o.t)}</option>`).join('');
+  sel.value=atual;
+  if(hit.length===1&&hit[0].v!==atual){sel.value=hit[0].v;sel.dispatchEvent(new Event('change',{bubbles:true}));}
 }
 function filtrarAddProduto(){
   const q=(document.getElementById('add-prod-busca')?.value||'').toLowerCase().trim();
