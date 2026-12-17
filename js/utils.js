@@ -1172,6 +1172,11 @@ async function carregarPermissoesPerfil(user) {
 async function db(promise, contexto) {
   const res = await promise;
   if (res && res.error) {
+    // (17/12) PGRST116 = gravou/achou ZERO linhas — quase sempre login expirado (o banco atende como anônimo e não enxerga nada)
+    if (res.error.code === 'PGRST116' || /coerce the result to a single JSON object/i.test(res.error.message || '')) {
+      res.error.message = 'nada foi gravado — o seu login no ERP pode ter expirado. Saia, entre de novo e repita.';
+      try { conferirLoginErp(true); } catch (e) {}
+    }
     console.error('[db]' + (contexto ? ' ' + contexto : '') + ':', res.error.message || res.error);
     try { toast('Falha' + (contexto ? ' em ' + contexto : '') + ': ' + (res.error.message || res.error), 'danger'); } catch (e) {}
   }
@@ -1723,5 +1728,41 @@ async function fotoParaDataUrl(src) {
     if (typeof document === 'undefined' || document.querySelector('script[data-mod="*"]')) return;
     const s = document.createElement('script'); s.src = 'js/somente-leitura.js'; s.dataset.mod = '*';
     (document.head || document.documentElement).appendChild(s);
+  } catch (e) {}
+})();
+
+/* (17/12/2026) LOGIN EXPIRADO: a tela continua aberta com o usuário (sessionStorage), mas a sessão do banco caiu —
+   tudo sai como 'anônimo', a gravação não acha a linha e aparecia "Cannot coerce the result to a single JSON object"
+   (solicitacoes.html) ou "Pallet … não existe mais no banco" (carregamento). Agora: tenta renovar sozinho ao abrir,
+   a cada minuto e ao voltar para a aba; se não der, mostra uma faixa vermelha com "Entrar de novo". */
+let _loginAvisado = false;
+async function conferirLoginErp(forcar) {
+  try {
+    if (typeof _supabase === 'undefined' || !_supabase.auth || typeof getUser !== 'function' || !getUser()) return true;
+    let ses = null;
+    try { ses = (await _supabase.auth.getSession()).data.session; } catch (e) {}
+    if (ses && ses.expires_at && ses.expires_at * 1000 < Date.now() + 120000) { try { ses = (await _supabase.auth.refreshSession()).data.session || ses; } catch (e) {} }
+    if (!ses) { try { ses = (await _supabase.auth.refreshSession()).data.session || null; } catch (e) {} }
+    const fx = document.getElementById('erp-login-faixa');
+    if (ses) { _loginAvisado = false; if (fx) fx.remove(); return true; }
+    if (_loginAvisado && !forcar) return false;
+    _loginAvisado = true;
+    if (!fx && document.body) {
+      const volta = encodeURIComponent((location.pathname.split('/').pop() || 'dashboard.html') + location.search);
+      const d = document.createElement('div'); d.id = 'erp-login-faixa';
+      d.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99999;background:#b91c1c;color:#fff;font:700 14px "Plus Jakarta Sans",Arial,sans-serif;padding:10px 14px;display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap;box-shadow:0 2px 10px rgba(0,0,0,.25)';
+      d.innerHTML = '🔑 Seu login no ERP expirou — o que você salvar agora NÃO será gravado.' +
+        '<a href="index.html?relogin=1&volta=' + volta + '" style="background:#fff;color:#b91c1c;border-radius:8px;padding:6px 12px;text-decoration:none;font-weight:800">Entrar de novo</a>';
+      document.body.appendChild(d);
+    }
+    return false;
+  } catch (e) { return true; }
+}
+(function () {
+  try {
+    if (typeof document === 'undefined') return;
+    setTimeout(() => conferirLoginErp(), 4000);
+    setInterval(() => { if (!document.hidden) conferirLoginErp(); }, 60000);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') conferirLoginErp(); });
   } catch (e) {}
 })();
