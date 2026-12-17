@@ -168,7 +168,7 @@ function hojeISO(){ return new Date().toLocaleDateString('sv-SE', {timeZone:'Ame
 function somaDias(iso, n){ const d = new Date(iso+'T12:00:00'); d.setDate(d.getDate()+n); return d.toISOString().slice(0,10); }
 function diaSemana(iso){ return new Date(iso+'T12:00:00').getDay(); }
 function dataLonga(iso){ const [a,m,d] = iso.split('-'); return `${SEMANA_LONGA[diaSemana(iso)]}, ${Number(d)} de ${MESES[Number(m)-1]}`; }
-function nomeTurno(t){ return String(t||'').replace(/^\s*\d+\s*º?\s*-\s*/,'').trim() || t; }
+function nomeTurno(t){ return String(t||'').replace(/^\s*\d+\s*º?\s*-\s*/,'').replace(/\s*\d+\s*x\s*\d+.*$/i,'').trim() || t; }   // "1º - Manhã 5x2 | SEG - SEX (42h)" → "Manhã"
 function unidade(un, produto){
   const u = String(un||'').toLowerCase();
   if((Regras.UNIDADE_KG[u]||0) > 1) return 't';
@@ -196,18 +196,60 @@ async function lerDados(ini, fim){
       if(/c[oó]digo/i.test(r.error.message)){ window.__painelErro = 'Código da TV errado ou trocado. Confira o código no ERP.'; ls.del(LS_COD); telaCodigo('O código da TV mudou ou está errado. Digite o código novo.'); return null; }
       throw new Error(r.error.message);
     }
-    return { ops:r.data.producao||[], planos:r.data.planejamentos||[], linhas:r.data.linhas||[], produtos:r.data.produtos||[] };
+    return { ops:r.data.producao||[], planos:r.data.planejamentos||[], linhas:r.data.linhas||[], produtos:r.data.produtos||[], turnos:r.data.turnos||[] };
   }
   const meses = [...new Set([ini.slice(0,7), fim.slice(0,7)])];
-  const [op, pl, ln, pr] = await Promise.all([
+  const [op, pl, ln, pr, tu] = await Promise.all([
     db(selectTodos(_supabase.from('producao').select('id,data,linha,turno,ht,produto,total_sacos,produtos_op').gte('data', ini).lte('data', fim).order('data')), 'Produção para o painel'),
     db(_supabase.from('planejamentos').select('mes,secoes').in('mes', meses), 'Planejamento para o painel'),
     db(_supabase.from('linhas_producao').select('nome,status,produtos').order('nome'), 'Linhas para o painel'),
     db(_supabase.from('produtos').select('nome,unidade'), 'Produtos para o painel'),
+    db(_supabase.from('turnos').select('nome,status,calendario,refeicao_min'), 'Turnos para o painel'),
   ]);
   const erro = op.error || pl.error || ln.error || pr.error;
   if(erro) throw new Error(erro.message);
-  return { ops:op.data||[], planos:pl.data||[], linhas:ln.data||[], produtos:pr.data||[] };
+  return { ops:op.data||[], planos:pl.data||[], linhas:ln.data||[], produtos:pr.data||[], turnos:(tu && !tu.error && tu.data) || [] };
+}
+
+/* ── turno do dia (escala 5x2 desde 14/12/2026) ─────────────────────────────
+ * A OP pode vir com o nome antigo ("1º - Manhã") mesmo depois da troca para o 5x2.
+ * Vale o turno do cadastro com o mesmo número (1º/2º/3º) que está em vigor na data
+ * da OP (_vigencia desde/até). Se o planejamento do mês tem esse turno, a meta é a
+ * dele (horas disponíveis ÷ dias). Se o planejamento ainda é do regime antigo
+ * (ex.: dezembro feito no 6x1), as horas saem do horário do turno no cadastro:
+ * (fim − início − refeição) × eficiência do plano — mesma conta do planejamento.
+ * Dia em que o turno não trabalha (sábado no 5x2) usa um dia normal do turno. */
+const DIAS_CAL = ['Domingo','Segunda','Terça','Quarta','Quinta','Sexta','Sábado'];
+let _turnosCad = [];
+const ordemTurno = t => (String(t||'').match(/^\s*(\d+)/) || [])[1] || '';
+function vigeEm(t, dia){ const v = (t.calendario || {})._vigencia || {}; return (!v.desde || dia >= v.desde) && (!v.ate || dia <= v.ate); }
+function turnoDoDia(nomeOP, dia){
+  const o = ordemTurno(nomeOP);
+  const cand = o ? _turnosCad.filter(t => ordemTurno(t.nome) === o && vigeEm(t, dia)) : [];
+  return cand.find(t => t.nome === nomeOP) || cand.find(t => t.status === 'ativo') || cand[0]
+      || _turnosCad.find(t => t.nome === nomeOP) || null;
+}
+function minutosEntre(a, b){ const [h1,m1] = a.split(':').map(Number), [h2,m2] = b.split(':').map(Number); let m = (h2*60+m2) - (h1*60+m1); if(m < 0) m += 1440; return m; }
+function horasDoTurno(t, dia){
+  const cal = t.calendario || {}, ok = d => d && d.ativo !== false && d.inicio && d.fim;
+  let d = cal[DIAS_CAL[diaSemana(dia)]];
+  if(!ok(d)) d = DIAS_CAL.map(n => cal[n]).find(ok);
+  if(!d) return 0;
+  return Math.max(0, minutosEntre(d.inicio, d.fim) - (parseInt(t.refeicao_min, 10) || 0)) / 60;
+}
+// Monta as seções da linha para a OP: a 1ª é a do turno certo do dia, com as horas-meta já certas.
+function secoesDaOP(o, secoes){
+  const t = turnoDoDia(o.turno, String(o.data).slice(0,10));
+  if(!t) return secoes;                                   // turno sem cadastro: como era antes
+  const daLinha = secoes.filter(s => s && s.linha === o.linha);
+  const exata = daLinha.find(s => s.turno === t.nome);
+  const base = exata || daLinha.find(s => ordemTurno(s.turno) === ordemTurno(t.nome)) || daLinha[0] || null;
+  const efMes = secoes.map(s => parseFloat(s && s.eficiencia)).find(v => v > 0) || 85;
+  const horas = exata
+    ? (parseFloat(exata.dispH) || 0) / (parseInt(exata.diasTrabalho, 10) || 1)
+    : horasDoTurno(t, String(o.data).slice(0,10)) * ((base && parseFloat(base.eficiencia)) || efMes) / 100;
+  const sec = Object.assign({}, base || {}, { linha:o.linha, turno:o.turno, dispH:horas, diasTrabalho:1, produtos:(base && base.produtos) || [] });
+  return [sec].concat(daLinha.filter(s => s !== base));
 }
 
 let _config = {}, _todasLinhas = [];
@@ -239,6 +281,7 @@ async function carregar(){
   }
   if(!D) return;
 
+  _turnosCad = D.turnos || [];
   const secoesMes = {};
   D.planos.forEach(p => { (secoesMes[p.mes] = secoesMes[p.mes] || []).push(...(p.secoes || [])); });
   const cad = {}; D.linhas.forEach(l => cad[l.nome] = l);
@@ -256,7 +299,7 @@ async function carregar(){
   const res = {};
   D.ops.forEach(o => {
     if(!o.linha) return;
-    const m = Regras.metaDaOP(o, secoesMes[String(o.data).slice(0,7)] || [], cad[o.linha] || null, D.produtos);
+    const m = Regras.metaDaOP(o, secoesDaOP(o, secoesMes[String(o.data).slice(0,7)] || []), cad[o.linha] || null, D.produtos);
     const porDia = res[o.linha] = res[o.linha] || {};
     juntar(porDia[o.data] = porDia[o.data] || novo(), m);
   });
