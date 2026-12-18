@@ -4289,94 +4289,134 @@ function escolherLinhaMotores(){
 
 /* imprimirMotores()                        → relatório único, agrupado por linha
    imprimirMotores({linha:'Linha 2'})        → só aquela linha (botão no cabeçalho)
-   imprimirMotores({umaPorFolha:true})       → todas as linhas, uma por folha    */
-function imprimirMotores(opcoes){
+   imprimirMotores({umaPorFolha:true})       → todas as linhas, uma por folha
+   (18/12) modelo novo, igual à planilha "Controle de Manutenção Elétrica": A4 deitado, logo + nome da empresa,
+   hora atual da linha, TAG do equipamento + QR, rolamentos dianteiro/traseiro, revisão a cada, última revisão
+   (horímetro, data, OS), horas trabalhadas, próxima revisão, responsável e status; no fim, resumo de
+   rolamentos por status com o estoque do almoxarifado e quanto falta comprar para as trocas.          */
+function _motCarregarQR(){
+  if(window.QRCode) return Promise.resolve(true);
+  return new Promise(ok=>{const sc=document.createElement('script');sc.src='https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js';
+    sc.onload=()=>ok(!!window.QRCode);sc.onerror=()=>ok(false);document.head.appendChild(sc);});
+}
+function _motQR(texto){
+  try{const box=document.createElement('div');new QRCode(box,{text:texto,width:160,height:160,colorDark:'#000000',colorLight:'#ffffff',correctLevel:QRCode.CorrectLevel.L});
+    const cv=box.querySelector('canvas');return cv?cv.toDataURL('image/png'):((box.querySelector('img')||{}).src||'');}catch(e){return '';}
+}
+function _motRolCod(c){return String(c||'').toUpperCase().replace(/[^A-Z0-9]/g,'');}
+function _motDadosRel(d){
+  const lista=d.tabela==='linhas'?_eqLinhas:_eqGerais;
+  const equip=lista.find(e=>e.nome===d.equipNome&&(e.componentes||[])[d.idx]===d.comp)||lista.find(e=>(e.componentes||[])[d.idx]===d.comp)||{};
+  const comps=equip.componentes||[];
+  const fil=(typeof _fxFilhos==='function'&&equip.componentes?_fxFilhos(equip,d.idx):[]).map(i=>comps[i]).filter(c=>c&&/rolamento/i.test(c.nome||''));
+  const obs=String(d.comp.obs||'');
+  const md=obs.match(/dianteiro\s*([0-9]{4,5}[a-z0-9\- ]*?)(?:\s+e\s|\s*$|,)/i), mt=obs.match(/traseiro\s*([0-9]{4,5}[a-z0-9\- ]*)/i);
+  const up=v=>String(v||'').toUpperCase().trim();
+  const dian=up((fil[0]&&fil[0].codigo)||(md&&md[1])), tras=up((fil[1]&&fil[1].codigo)||(mt&&mt[1]));
+  const fd=up(fil[0]&&fil[0].fabricante), ft=up(fil[1]&&fil[1].fabricante);
+  const pot=(typeof _potenciaDeMotor==='function'&&_potenciaDeMotor(d.comp.codigo))?d.comp.codigo:(d.comp.cv?d.comp.cv+' cv':(d.comp.kw?d.comp.kw+' kW':''));
+  return {equip,dian,tras,fd,ft,marca:[...new Set([fd,ft].filter(Boolean))].join(' / '),pot,tag:equip.codigo||''};
+}
+async function imprimirMotores(opcoes){
   const op=(typeof opcoes==='string')?{linha:opcoes}:(opcoes||{});
   const soLinha=op.linha||'';
   const umaPorFolha=!!op.umaPorFolha;
   const fil=_motoresFiltrados().filter(d=>!soLinha||d.linha===soLinha);
-  const tot=fil.length;
-  const nv=fil.filter(d=>d.statusKey==='vencido').length;
-  const np=fil.filter(d=>d.statusKey==='proximo').length;
-  const no=fil.filter(d=>d.statusKey==='ok').length;   // (out/2026) "sem histórico" não conta como OK
-
-  const porLinha={};
-  fil.forEach(d=>{(porLinha[d.linha]=porLinha[d.linha]||[]).push(d);});
+  const w=window.open('','_blank','width=1200,height=800');
+  if(!w){toast('Permita pop-ups para gerar o relatório.','warning');return;}
+  w.document.write('<p style="font-family:Arial;padding:20px;color:#475569;">Montando o relatório…</p>');
+  const temQR=await _motCarregarQR();
+  const E=_motEsc;
+  const nf=(v,dd=2)=>Number(v||0).toLocaleString('pt-BR',{minimumFractionDigits:dd,maximumFractionDigits:dd});
+  const dt=s=>s?String(s).slice(0,10).split('-').reverse().join('/'):'';
+  const LAB={vencido:['VENCIDO','#dc2626','#fff'],proximo:['VENCE EM BREVE','#f59e0b','#1f2937'],ok:['EM DIA','#16a34a','#fff'],sem:['SEM HISTÓRICO','#94a3b8','#fff']};
+  const KS=['vencido','proximo','ok','sem'];
+  const vs=(document.getElementById('mot-f-status')||{}).value||'';
+  const ksRel=vs&&LAB[vs]?[vs]:KS;
+  const tituloF=vs&&LAB[vs]?LAB[vs][0].charAt(0)+LAB[vs][0].slice(1).toLowerCase():'Todos';
+  const base=location.origin+location.pathname.replace(/[^/]*$/,'');
+  const qrCache={};
+  const itens=fil.map(d=>{const x=_motDadosRel(d);const id=x.equip.id||'';
+    if(temQR&&id&&!qrCache[id]) qrCache[id]=_motQR(`${base}manutencao.html?equip=${encodeURIComponent(id)}&tabela=${d.tabela}`);
+    return {...d,...x,qr:qrCache[id]||''};});
+  const cnt={};KS.forEach(k=>cnt[k]=itens.filter(d=>d.statusKey===k).length);
+  const porLinha={};itens.forEach(d=>{(porLinha[d.linha]=porLinha[d.linha]||[]).push(d);});
   const linhasOrd=Object.keys(porLinha).sort(_motCmp);
-
+  const cmpN=(a,b)=>String(a).localeCompare(String(b),'pt-BR',{numeric:true});
   let corpo='';
-  if(!tot){
-    corpo='<div style="padding:20px;text-align:center;color:#64748b;">Nenhum motor para os filtros selecionados.</div>';
-  } else {
-    linhasOrd.forEach((ln,li)=>{
-      const arr=porLinha[ln];
-      const lv=arr.filter(d=>d.statusKey==='vencido').length;
-      const lp=arr.filter(d=>d.statusKey==='proximo').length;
-      const lo=arr.length-lv-lp;
-      /* uma folha por linha: quebra antes de cada bloco, menos o primeiro.
-         O page-break-inside:avoid saiu daqui: uma linha com 20 motores é mais
-         alta que a folha, e o navegador, sem conseguir respeitar o "não quebre",
-         empurrava o bloco inteiro para a página seguinte — a primeira folha saía
-         só com o cabeçalho. Os blocos de equipamento, esses sim, seguem sem
-         quebrar no meio. */
-      const quebra=(umaPorFolha&&li>0)?'page-break-before:always;':'';
-      corpo+=`<div style="margin-top:14px;${quebra}">
-        <div style="background:#1e3a5f;color:#fff;font-weight:700;font-size:13px;padding:6px 10px;border-radius:6px 6px 0 0;display:flex;justify-content:space-between;">
-          <span>🏭 ${_motEsc(ln)}</span><span>${arr.length} motor(es) · 🔴 ${lv} · ⚡ ${lp} · ✅ ${lo}</span>
-        </div>`;
-      const porEquip={};
-      arr.forEach(d=>{(porEquip[d.equipNome]=porEquip[d.equipNome]||[]).push(d);});
-      Object.keys(porEquip).sort(_motCmp).forEach(eq=>{
-        const earr=porEquip[eq];
-        corpo+=`<div style="border:1px solid #cbd5e1;border-top:none;page-break-inside:avoid;">
-          <div style="background:#f1f5f9;font-weight:700;font-size:12px;color:#334155;padding:4px 10px;border-bottom:1px solid #e2e8f0;">⚙️ ${_motEsc(eq)} <span style="color:#94a3b8;font-weight:600;">(${earr.length})</span></div>
-          <table style="width:100%;border-collapse:collapse;font-size:11px;">
-            <thead><tr style="background:#fafbfc;">
-              <th style="border:1px solid #e2e8f0;padding:4px 8px;text-align:left;">Motor</th>
-              <th style="border:1px solid #e2e8f0;padding:4px 8px;text-align:left;">Fabricante / Código</th>
-              <th style="border:1px solid #e2e8f0;padding:4px 8px;text-align:left;">Situação</th>
-              <th style="border:1px solid #e2e8f0;padding:4px 8px;text-align:left;">Status</th>
-            </tr></thead><tbody>`;
-        earr.forEach(d=>{
-          const txt=_motStatusTxt(d.statusKey), cor=_motStatusCor(d.statusKey);
-          const proxInfo=(d.st.prox!==null)?`${d.st.prox.toFixed(0)}h restante(s)${d.st.intv?' (cada '+d.st.intv+'h)':''}`:'sem intervalo definido';
-          const extra=[d.comp.fabricante||'',d.comp.codigo?'cód. '+d.comp.codigo:''].filter(Boolean).join(' · ')||'—';
-          corpo+=`<tr>
-            <td style="border:1px solid #e2e8f0;padding:4px 8px;font-weight:600;">${_motEsc(d.comp.nome||'Motor')}</td>
-            <td style="border:1px solid #e2e8f0;padding:4px 8px;">${_motEsc(extra)}</td>
-            <td style="border:1px solid #e2e8f0;padding:4px 8px;">${proxInfo}</td>
-            <td style="border:1px solid #e2e8f0;padding:4px 8px;font-weight:700;color:${cor};">${txt}</td>
-          </tr>`;
-        });
-        corpo+=`</tbody></table></div>`;
-      });
-      corpo+=`</div>`;
+  if(!itens.length) corpo='<div style="padding:30px;text-align:center;color:#64748b;">Nenhum motor para os filtros selecionados.</div>';
+  linhasOrd.forEach((ln,li)=>{
+    const arr=porLinha[ln].slice();
+    if(vs==='vencido'||vs==='proximo') arr.sort((a,b)=>((a.st.prox??9e9)-(b.st.prox??9e9)));
+    else arr.sort((a,b)=>cmpN(a.equipNome,b.equipNome)||cmpN(a.comp.nome||'',b.comp.nome||''));
+    const h=Math.max(0,...arr.map(d=>parseFloat(d.horim)||0));
+    const c={};KS.forEach(k=>c[k]=arr.filter(d=>d.statusKey===k).length);
+    corpo+=`<div class="ln" style="${umaPorFolha&&li>0?'page-break-before:always;':''}"><div class="lnh"><span>CONTROLE DE MANUTENÇÃO ELÉTRICA — ${E(String(ln).toUpperCase())}</span><span>HORA ATUAL ${nf(h)} h</span>
+      <span class="mini">${arr.length} motor(es) · <i style="background:#dc2626"></i>${c.vencido} · <i style="background:#f59e0b"></i>${c.proximo} · <i style="background:#16a34a"></i>${c.ok} · <i style="background:#94a3b8"></i>${c.sem}</span></div>
+      <table><thead><tr><th class="l">Componente a ser revisado</th><th>Potência</th><th>TAG (QR)</th><th>Rol. dianteiro</th><th>Rol. traseiro</th><th>Marca</th>
+      <th>Revisão<br>(a cada)</th><th>Última revisão<br>(horímetro)</th><th>Data · OS</th><th>Total horas<br>(trabalhadas)</th><th>Próxima<br>revisão</th><th class="l">Responsável</th><th>Status</th></tr></thead><tbody>`;
+    arr.forEach(d=>{
+      const [l,bg,fg]=LAB[d.statusKey]||LAB.ok; const st=d.st;
+      const prox=st.prox==null?'—':(st.prox<=0?`<b style="color:#dc2626">${nf(st.prox)}</b>`:nf(st.prox));
+      const nmM=String(d.comp.nome||'').trim();
+      corpo+=`<tr><td class="l"><b>${E(d.equipNome)}</b>${nmM&&nmM.toLowerCase()!=='motor'?' · '+E(nmM):''}<div class="fab">${E(String(d.comp.fabricante||'').toUpperCase())}</div></td>
+        <td>${E(d.pot)||'—'}</td><td class="tg">${d.qr?`<img src="${d.qr}">`:''}<b>${E(d.tag)||'—'}</b></td>
+        <td><b>${E(d.dian)||'—'}</b></td><td><b>${E(d.tras)||'—'}</b></td><td>${E(d.marca)||'—'}</td>
+        <td class="g">${st.intv?nf(st.intv,0):'—'}</td><td>${st.compH?nf(st.compH):'—'}</td>
+        <td>${dt(d.comp.ultima_revisao)||'—'}${d.comp.ultima_os?'<div class="fab">OS '+E(d.comp.ultima_os)+'</div>':''}</td>
+        <td>${st.semInfo?'—':nf(st.hTrab)}</td><td>${prox}</td><td class="l rsp">${E(d.comp.ultimo_responsavel||'')||'—'}</td>
+        <td class="st" style="background:${bg};color:${fg}">${l}</td></tr>`;
     });
+    corpo+='</tbody></table></div>';
+  });
+  // ── resumo de rolamentos (dianteiro + traseiro dos motores do relatório)
+  if(itens.length){
+    const est={};(_itensAlmox||[]).forEach(a=>{if(/rolamento/i.test(a.nome||''))est[_motRolCod(String(a.nome).replace(/^\s*rolamento(\s+motor)?/i,''))]=parseFloat(a.estoque_atual)||0;});
+    const m={};let semRol=0;
+    itens.forEach(d=>{ if(!d.dian&&!d.tras){semRol++;return;}
+      [[d.dian,d.fd],[d.tras,d.ft]].forEach(([cod,fab])=>{ if(!cod) return; const k=_motRolCod(cod);
+        const r=m[k]=m[k]||{cod,fab:new Set(),vencido:0,proximo:0,ok:0,sem:0}; if(fab) r.fab.add(fab); r[d.statusKey]++; }); });
+    const lst=Object.entries(m).map(([k,r])=>({k,...r})).filter(r=>ksRel.some(x=>r[x]>0))
+      .sort((a,b)=>(b.vencido+b.proximo)-(a.vencido+a.proximo)||cmpN(a.cod,b.cod));
+    const comCompra=!vs||vs==='vencido'||vs==='proximo';
+    const th=ksRel.map(k=>`<th style="background:${LAB[k][1]};color:${LAB[k][2]}">${LAB[k][0].charAt(0)+LAB[k][0].slice(1).toLowerCase()}</th>`).join('');
+    let tr='';
+    lst.forEach(r=>{ const tot=ksRel.reduce((a,k)=>a+r[k],0), e=est[r.k], troca=r.vencido+r.proximo, falta=e!=null&&troca>e;
+      tr+=`<tr><td class="l"><b>${E(r.cod)}</b></td><td class="l">${E([...r.fab].sort().join(' / '))||'—'}</td>${ksRel.map(k=>`<td>${r[k]||'—'}</td>`).join('')}<td><b>${tot}</b></td>
+        <td>${e==null?'—':`<b style="color:${falta?'#dc2626':'#16a34a'}">${nf(e,0)}</b>`}</td>${comCompra?`<td>${falta?`<b style="color:#dc2626">comprar ${nf(troca-e,0)}</b>`:(e==null?'—':'ok')}</td>`:''}</tr>`; });
+    corpo+=`<div class="rr"><div class="lnh"><span>RESUMO DE ROLAMENTOS${vs&&LAB[vs]?' — '+LAB[vs][0]:''}</span><span class="mini">quantidade de rolamentos (dianteiro + traseiro) dos motores deste relatório</span></div>
+      <table class="rt"><thead><tr><th class="l">Rolamento</th><th class="l">Marca</th>${th}<th>Total</th><th>Estoque almox.</th>${comCompra?'<th>Estoque x troca</th>':''}</tr></thead>
+      <tbody>${tr||'<tr><td colspan="9">—</td></tr>'}</tbody>
+      <tfoot><tr><td class="l" colspan="2"><b>Total</b></td>${ksRel.map(k=>`<td><b>${lst.reduce((a,r)=>a+r[k],0)}</b></td>`).join('')}<td><b>${lst.reduce((a,r)=>a+ksRel.reduce((b,k)=>b+r[k],0),0)}</b></td><td></td>${comCompra?'<td></td>':''}</tr></tfoot></table>
+      ${semRol?`<div class="leg">${semRol} motor(es) sem rolamento cadastrado não entram no resumo.</div>`:''}</div>`;
   }
-
   const filtros=[];
   if(soLinha) filtros.push('Linha: '+soLinha);
   const vl=(document.getElementById('mot-f-linha')||{}).value; if(vl&&vl!==soLinha)filtros.push('Linha: '+vl);
   const ve=(document.getElementById('mot-f-equip')||{}).value; if(ve)filtros.push('Equipamento: '+ve);
-  const vs=(document.getElementById('mot-f-status')||{}).value; if(vs)filtros.push('Status: '+_motStatusTxt(vs).replace(/^[^ ]+ /,''));
   const vb=((document.getElementById('mot-f-busca')||{}).value||'').trim(); if(vb)filtros.push('Busca: "'+vb+'"');
-
-  const html=`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${soLinha?'Motores — '+_motEsc(soLinha):'Motores Elétricos'}</title>
-  <style>body{font-family:Arial,sans-serif;padding:22px;color:#1e293b;font-size:12px;}@media print{@page{margin:.7cm;}}</style></head><body>
-  ${(typeof _fichaHeaderHTML==='function')?_fichaHeaderHTML():''}
-  <div style="display:flex;justify-content:space-between;align-items:flex-end;border-bottom:1px solid #cbd5e1;padding-bottom:8px;">
-    <div><div style="font-size:16px;font-weight:800;color:#1e3a5f;">⚡ Relatório de Motores Elétricos${soLinha?' — '+_motEsc(soLinha):(umaPorFolha?' — uma folha por linha':'')}</div>
-    <div style="font-size:12px;color:#475569;margin-top:2px;">${filtros.length?filtros.join(' · '):'Todos os motores cadastrados'}</div></div>
-    <div style="text-align:right;font-size:12px;color:#475569;">Gerado em ${new Date().toLocaleString('pt-BR')}</div>
-  </div>
-  <div style="margin-top:10px;display:flex;gap:18px;font-size:12px;font-weight:700;">
-    <span>⚡ Total: ${tot}</span><span style="color:#dc2626;">🔴 Vencidos: ${nv}</span><span style="color:#b45309;">⚡ Próximos: ${np}</span><span style="color:#16a34a;">✅ OK: ${no}</span>
-  </div>
+  const emp=(typeof _empresa==='object'&&_empresa)||{};
+  const nomeEmp=emp.nome_fantasia||emp.razao_social||'';
+  const logo=emp.logo?`<img class="lg" src="${emp.logo}">`:'';
+  const kp=(k,cor,txt,v)=>`<div class="kp" style="border-color:${cor}"><b style="color:${k==='proximo'?'#b45309':cor}">${v}</b><span>${txt}</span></div>`;
+  const css=`@page{size:A4 landscape;margin:8mm}body{font-family:Arial,Helvetica,sans-serif;color:#1e293b;margin:0;font-size:10px}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.cab{display:flex;align-items:center;gap:14px;border-bottom:2px solid #1e3a5f;padding-bottom:6px;margin-bottom:8px}.lg{height:46px;object-fit:contain}.emp{font-size:13px;font-weight:900;color:#1e3a5f}
+.tt{flex:1}h1{font-size:16px;margin:0;color:#1e3a5f}.sub{font-size:10px;color:#64748b;margin-top:2px}.kps{display:flex;gap:6px}.kp{border:1.5px solid;border-left-width:5px;border-radius:6px;padding:3px 9px;text-align:center;min-width:58px}.kp b{display:block;font-size:16px}.kp span{font-size:8.5px;color:#475569;text-transform:uppercase}
+.ln{margin-bottom:10px}.lnh{display:flex;gap:16px;align-items:center;background:#5f8a8b;color:#fff;font-weight:700;font-size:11px;padding:5px 8px;border-radius:5px 5px 0 0}.lnh .mini{margin-left:auto;font-weight:600;font-size:10px}.lnh i{display:inline-block;width:8px;height:8px;border-radius:50%;margin:0 2px 0 4px}
+table{width:100%;border-collapse:collapse;font-size:9px}thead th{background:#6b9496;color:#fff;font-weight:700;padding:4px 3px;border:1px solid #fff;text-transform:uppercase;font-size:8px}td{border:1px solid #d6dde3;padding:3px 4px;text-align:center}td.l,th.l{text-align:left}
+tr{page-break-inside:avoid}tbody tr:nth-child(even) td:not(.st){background:#f8fafc}td.g{background:#eef2f5 !important}.fab{font-size:7.5px;color:#64748b}.rsp{font-size:8px}td.st{font-weight:800;font-size:8px;width:70px}
+td.tg{white-space:nowrap}td.tg img{width:44px;height:44px;vertical-align:middle;margin-right:3px}td.tg b{vertical-align:middle;font-size:9px}
+.rr{margin-top:12px;page-break-inside:avoid}.rt{width:auto;min-width:60%}.rt td,.rt th{padding:3px 8px}.rt tfoot td{background:#eef2f5;border-top:2px solid #6b9496}
+.leg{font-size:8.5px;color:#475569;margin-top:6px;line-height:1.5}.sw{display:inline-block;width:9px;height:9px;border-radius:2px;vertical-align:middle;margin:0 2px 0 6px}`;
+  const html=`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${soLinha?'Motores — '+E(soLinha):'Motores Elétricos'} — ${E(tituloF)}</title><style>${css}</style></head><body>
+  <div class="cab">${logo}<div class="tt">${nomeEmp?`<div class="emp">${E(nomeEmp)}</div>`:''}<h1>Relatório de Motores Elétricos — ${E(tituloF)}${soLinha?' — '+E(soLinha):(umaPorFolha?' — uma folha por linha':'')}</h1>
+    <div class="sub">Troca de rolamento / revisão elétrica · ${itens.length} motor(es)${filtros.length?' · '+E(filtros.join(' · ')):''} · gerado em ${new Date().toLocaleString('pt-BR')}</div></div>
+    <div class="kps">${kp('t','#1e3a5f','Total',itens.length)}${ksRel.map(k=>kp(k,LAB[k][1],LAB[k][0].charAt(0)+LAB[k][0].slice(1).toLowerCase(),cnt[k])).join('')}</div></div>
   ${corpo}
-  </body></html>`;
-  const w=window.open('','_blank','width=1000,height=720');
-  if(w){w.document.write(html);w.document.close();setTimeout(()=>w.print(),400);}
-  else{toast('Permita pop-ups para gerar o relatório.','warning');}
+  <div class="leg"><b>Como ler:</b> TAG = código do equipamento (o QR abre o equipamento na Manutenção) · Total horas = horímetro atual − horímetro da última revisão · Próxima revisão = intervalo − horas trabalhadas (negativo = horas já vencidas) ·
+  <span class="sw" style="background:#16a34a"></span>Em dia (mais de 20% do intervalo) · <span class="sw" style="background:#f59e0b"></span>Vence em breve (até 20%) · <span class="sw" style="background:#dc2626"></span>Vencido · <span class="sw" style="background:#94a3b8"></span>Sem histórico (nenhuma revisão registrada)</div>
+  <script>window.onload=()=>setTimeout(()=>window.print(),300);<\/script></body></html>`;
+  w.document.open();w.document.write(html);w.document.close();
 }
 
 // ─── DOCUMENTOS: upload arquivo ───────────────────────────────────────────────
