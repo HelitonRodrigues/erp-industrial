@@ -363,13 +363,22 @@ div:has(> #tbtn-monitor) .tab-btn.active{background:var(--accent) !important;col
     <div id="os-resumo" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px;margin-bottom:14px;"></div>
     <div class="card" style="margin-bottom:14px;">
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;">
+        <div style="display:flex;flex-direction:column;gap:2px;"><label style="font-size:10px;font-weight:700;color:#64748b;text-transform:uppercase;">Período (abertura)</label>
+        <select id="f-os-per" class="form-input" style="width:170px;" onchange="osPerMudou()"><option value="mes">📅 Este mês</option><option value="hoje">Hoje</option><option value="ontem">Ontem</option><option value="7d">Últimos 7 dias</option><option value="30d">Últimos 30 dias</option><option value="mesant">Mês passado</option><option value="mesx">Escolher mês…</option><option value="dia">Escolher dia…</option><option value="per">Período (de / até)…</option><option value="tudo">Todas</option></select></div>
+        <input id="f-os-mes" type="month" class="form-input" style="width:160px;display:none;" onchange="renderOS()" title="Mês">
+        <input id="f-os-dia" type="date" class="form-input" style="width:150px;display:none;" onchange="renderOS()" title="Dia">
+        <input id="f-os-de" type="date" class="form-input" style="width:150px;display:none;" onchange="renderOS()" title="De">
+        <input id="f-os-ate" type="date" class="form-input" style="width:150px;display:none;" onchange="renderOS()" title="Até">
+        <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:#475569;cursor:pointer;align-self:center;" title="Mostra também as OS ainda abertas que foram abertas antes do período"><input type="checkbox" id="f-os-abantes" checked onchange="renderOS()"> + abertas de antes</label>
+        <input id="f-os-busca" type="search" class="form-input" style="width:190px;" placeholder="🔍 OS, equipamento, técnico…" oninput="renderOS()">
         <select id="f-os-status" class="form-input" style="width:200px;" onchange="renderOS()"><option value="">Todos os status</option><option value="aberta">📋 Aberta</option><option value="em_andamento">🔄 Em Andamento</option><option value="aguardando_pecas">📦 Aguardando Peças</option><option value="aguardando_aprovacao">⏳ Aguardando Aprovação</option><option value="concluida">✅ Concluída</option><option value="cancelada">❌ Cancelada</option></select>
         <select id="f-os-tipo" class="form-input" style="width:160px;" onchange="renderOS()"><option value="">Todos os tipos</option><option value="corretiva">Corretiva</option><option value="preventiva">Preventiva</option><option value="preditiva">Preditiva</option></select>
         <select id="f-os-prior" class="form-input" style="width:140px;" onchange="renderOS()"><option value="">Todas prioridades</option><option value="urgente">🔴 Urgente</option><option value="alta">🟠 Alta</option><option value="normal">🟡 Normal</option><option value="baixa">🟢 Baixa</option></select>
-        <button class="btn btn-secondary btn-sm" onclick="exportarCSV(['OS#','Tipo','Prior.','Equip.','Linha','Abertura','Status','Técnico','Horas','Custo'],_ordens.map(o=>[`OS-${String(o.numero||0).padStart(4,'0')}`,o.tipo,o.prioridade,o.equipamento,o.linha||'—',o.data_abertura||'—',o.status,o.tecnico||'—',fmtH(o.horas_gastas||0),o.custo_manutencao?'R$ '+o.custo_manutencao:'—']),'ordens_servico')">⬇️ CSV</button>
+        <button class="btn btn-secondary btn-sm" onclick="exportarCSV(['OS#','Tipo','Prior.','Equip.','Linha','Abertura','Status','Técnico','Horas','Custo'],(window._osFiltradas||_ordens).map(o=>[`OS-${String(o.numero||0).padStart(4,'0')}`,o.tipo,o.prioridade,o.equipamento,o.linha||'—',o.data_abertura||'—',o.status,o.tecnico||'—',fmtH(o.horas_gastas||0),o.custo_manutencao?'R$ '+o.custo_manutencao:'—']),'ordens_servico')">⬇️ CSV</button>
       </div>
     </div>
     <div class="card">
+      <div id="os-per-info" style="font-size:12px;color:#64748b;margin-bottom:8px;"></div>
       <div class="table-wrap">
         <table><thead><tr><th>OS#</th><th>Tipo</th><th>Prior.</th><th>Equipamento</th><th>Linha</th><th>Abertura</th><th>Status</th><th>Técnico</th><th>H.T</th><th>Custo</th><th>Ações</th></tr></thead>
         <tbody id="tbody-os"></tbody></table>
@@ -2835,14 +2844,53 @@ function renderAlertas(){
   document.getElementById('alertas-manut').innerHTML=alertas.join('');
 }
 
+/* (18/12) filtro de período da aba Ordens de Serviço (pela data de abertura). Padrão: este mês + as OS
+   ainda abertas de antes (para nada pendente sumir). Os cartões de resumo contam o que está no período. */
+function _osIso(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+function osPerMudou(){
+  const v=document.getElementById('f-os-per').value, sh=(id,on)=>{document.getElementById(id).style.display=on?'':'none';};
+  const hoje=new Date();
+  sh('f-os-mes',v==='mesx'); sh('f-os-dia',v==='dia'); sh('f-os-de',v==='per'); sh('f-os-ate',v==='per');
+  if(v==='mesx'&&!document.getElementById('f-os-mes').value) document.getElementById('f-os-mes').value=_osIso(hoje).slice(0,7);
+  if(v==='dia'&&!document.getElementById('f-os-dia').value) document.getElementById('f-os-dia').value=_osIso(hoje);
+  if(v==='per'){ if(!document.getElementById('f-os-de').value) document.getElementById('f-os-de').value=_osIso(hoje).slice(0,8)+'01'; if(!document.getElementById('f-os-ate').value) document.getElementById('f-os-ate').value=_osIso(hoje); }
+  renderOS();
+}
+function osPeriodo(){
+  const el=document.getElementById('f-os-per'); const v=el?el.value:'tudo'; const h=new Date(), iso=_osIso;
+  const add=(d,n)=>{const x=new Date(d);x.setDate(x.getDate()+n);return x;};
+  const fimMes=(y,m)=>iso(new Date(y,m+1,0));
+  if(v==='hoje') return {de:iso(h),ate:iso(h),txt:'hoje'};
+  if(v==='ontem'){const o=iso(add(h,-1));return {de:o,ate:o,txt:'ontem'};}
+  if(v==='7d') return {de:iso(add(h,-6)),ate:iso(h),txt:'últimos 7 dias'};
+  if(v==='30d') return {de:iso(add(h,-29)),ate:iso(h),txt:'últimos 30 dias'};
+  if(v==='mes') return {de:iso(h).slice(0,8)+'01',ate:fimMes(h.getFullYear(),h.getMonth()),txt:h.toLocaleDateString('pt-BR',{month:'long',year:'numeric'})};
+  if(v==='mesant'){const a=new Date(h.getFullYear(),h.getMonth()-1,1);return {de:iso(a),ate:fimMes(a.getFullYear(),a.getMonth()),txt:a.toLocaleDateString('pt-BR',{month:'long',year:'numeric'})};}
+  if(v==='mesx'){const m=document.getElementById('f-os-mes').value; if(!m) return null; const [y,mm]=m.split('-').map(Number); return {de:m+'-01',ate:fimMes(y,mm-1),txt:new Date(y,mm-1,1).toLocaleDateString('pt-BR',{month:'long',year:'numeric'})};}
+  if(v==='dia'){const d=document.getElementById('f-os-dia').value; return d?{de:d,ate:d,txt:d.split('-').reverse().join('/')}:null;}
+  if(v==='per'){const de=document.getElementById('f-os-de').value||'0000-01-01', ate=document.getElementById('f-os-ate').value||'9999-12-31';
+    return {de,ate,txt:(de.startsWith('0000')?'início':de.split('-').reverse().join('/'))+' a '+(ate.startsWith('9999')?'hoje':ate.split('-').reverse().join('/'))};}
+  return null; // tudo
+}
 function renderOS(){
   const fs=document.getElementById('f-os-status').value, ft=document.getElementById('f-os-tipo').value, fp=document.getElementById('f-os-prior').value;
-  const lista=_ordens.filter(o=>(!fs||o.status===fs)&&(!ft||o.tipo===ft)&&(!fp||o.prioridade===fp));
-  lista.sort((a,b)=>(Number(a.numero)||0)-(Number(b.numero)||0)); // ordenar por código (nº da OS)
-  // Resumo
-  const ab=_ordens.filter(o=>o.status==='aberta').length, and=_ordens.filter(o=>o.status==='em_andamento').length;
-  const agp=_ordens.filter(o=>o.status==='aguardando_pecas').length, aga=_ordens.filter(o=>o.status==='aguardando_aprovacao').length;
-  const urg=_ordens.filter(o=>o.prioridade==='urgente'&&OS_ABERTAS_ST.includes(o.status)).length, conc=_ordens.filter(o=>o.status==='concluida').length;
+  const per=osPeriodo(), abAntes=!!(document.getElementById('f-os-abantes')||{}).checked;
+  const nb=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+  const busca=nb((document.getElementById('f-os-busca')||{}).value||'').trim();
+  let nAntes=0;
+  const base=_ordens.filter(o=>{ if(!per) return true; const d=String(o.data_abertura||'').slice(0,10);
+    if(d>=per.de&&d<=per.ate) return true;
+    if(abAntes&&d<per.de&&OS_ABERTAS_ST.includes(o.status)) return true; return false; })
+    .filter(o=>!busca||nb(['OS-'+String(o.numero||0).padStart(4,'0'),o.numero,o.equipamento,o.parte,o.linha,o.tecnico,o.terceiro,o.descricao].join(' ')).includes(busca));
+  const lista=base.filter(o=>(!fs||o.status===fs)&&(!ft||o.tipo===ft)&&(!fp||o.prioridade===fp));
+  if(per) nAntes=lista.filter(o=>String(o.data_abertura||'').slice(0,10)<per.de).length;
+  lista.sort((a,b)=>(Number(b.numero)||0)-(Number(a.numero)||0)); // mais nova primeiro
+  window._osFiltradas=lista;
+  {const inf=document.getElementById('os-per-info'); if(inf) inf.innerHTML=`<b>${lista.length}</b> OS ${per?'— abertas em <b>'+per.txt+'</b>':'— todas'}${per&&abAntes&&nAntes?` <span style="color:#b45309;">+ ${nAntes} ainda aberta(s) de antes</span>`:''}`;}
+  // Resumo (do período)
+  const ab=base.filter(o=>o.status==='aberta').length, and=base.filter(o=>o.status==='em_andamento').length;
+  const agp=base.filter(o=>o.status==='aguardando_pecas').length, aga=base.filter(o=>o.status==='aguardando_aprovacao').length;
+  const urg=base.filter(o=>o.prioridade==='urgente'&&OS_ABERTAS_ST.includes(o.status)).length, conc=base.filter(o=>o.status==='concluida').length;
   const _kc=(kd)=>`style="cursor:pointer" onclick="abrirKpiDet('${kd}')" title="Clique para ver o detalhamento"`;
   document.getElementById('os-resumo').innerHTML=`
     <div class="card" ${_kc('os_st_aberta')} style="padding:12px;text-align:center;border-left:4px solid #ef4444;cursor:pointer;"><div style="font-size:22px;font-weight:800;color:#ef4444;">${ab}</div><div style="font-size:11px;color:#64748b;">Abertas</div></div>
@@ -2873,7 +2921,7 @@ function renderOS(){
       <td><span style="font-weight:700;font-size:12px;color:${prC[o.prioridade]||'#64748b'};">${o.prioridade}</span></td>
       <td><strong>${equipNomeOS||'—'}</strong>${o.parte?'<div style="font-size:10px;color:#94a3b8;">'+o.parte+'</div>':''}</td>
       <td style="font-size:12px;">${linhaOS||'—'}</td>
-      <td style="font-size:12px;">${o.data_abertura||'—'}</td>
+      <td style="font-size:12px;">${o.data_abertura?String(o.data_abertura).slice(0,10).split('-').reverse().join('/'):'—'}</td>
       <td><span class="badge ${sc.cls}">${sc.t}</span></td>
       <td style="font-size:12px;">${o.tecnico||o.terceiro||'—'}</td>
       <td style="font-size:12px;">${o.horas_gastas>0?fmtH(o.horas_gastas):(getTempoPrevisto(o)?'<span style="color:#94a3b8;" title="Tempo previsto">⏱'+getTempoPrevisto(o)+'h</span>':'—')}</td>
