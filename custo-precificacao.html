@@ -367,7 +367,7 @@ const INSUMOS_BASE = [
   { id: 'pallet_l20', classe: 'PALLET', insumo: 'Pallet — Linha 20 Kg', classificacao: 'VARIAVEL',
     tipoRateio: 'direto', produtoBase: 'L20', unidade: 'pallet', formulaQtd: 'pallet', sacosPorPallet: 91, precoUnitarioEditado: 28.00 },
   { id: 'pallet_conc', classe: 'PALLET', insumo: 'Pallet — Concentrado', classificacao: 'VARIAVEL',
-    tipoRateio: 'direto', produtoBase: 'CONC', unidade: 'pallet', formulaQtd: 'pallet', sacosPorPallet: 180, precoUnitarioEditado: 28.00 },
+    tipoRateio: 'direto', produtoBase: 'CONC', unidade: 'pallet', formulaQtd: 'pallet', sacosPorPallet: 200, precoUnitarioEditado: 28.00 },   // (22/12) Liga na Emitec = 200/pallet (era 180)
   { id: 'pallet_caulim25', classe: 'PALLET', insumo: 'Pallet — Caulim 25 Kg', classificacao: 'VARIAVEL',
     tipoRateio: 'direto', produtoBase: 'CAULIM25', unidade: 'pallet', formulaQtd: 'pallet', sacosPorPallet: 77, precoUnitarioEditado: 28.00 },
 
@@ -510,12 +510,13 @@ function calcularQuantidadeDireto(item, metas, tonelagem) {
       const sacos = Number(sacosRaw) || 1;
       return capacidade(item.produtoBase) / sacos;
     }
-    case 'mp_20': return (capacidade(item.produtoBase) * 20) / 1000;
-    case 'mp_10': return (capacidade(item.produtoBase) * 10) / 1000;
-    case 'mp_25': return (capacidade(item.produtoBase) * 25) / 1000;
+    // (22/12) MP pelo peso configurado no plano (Pesos), não por 20/10/25 fixo — mudar o peso do saco mudava a tonelagem e não a MP
+    case 'mp_20': return item.produtoBase === 'L20' ? (tonelagem.tonL20 || 0) : (capacidade(item.produtoBase) * 20) / 1000;
+    case 'mp_10': return item.produtoBase === 'CONC' ? (tonelagem.tonCONC || 0) : (capacidade(item.produtoBase) * 10) / 1000;
+    case 'mp_25': return item.produtoBase === 'CAULIM25' ? (tonelagem.tonCAULIM25 || 0) : (capacidade(item.produtoBase) * 25) / 1000;
     case 'mp_caulim_total': {
-      const qtd25 = (capacidade('CAULIM25') * 25) / 1000;
-      const qtdBigBag = capacidade('CAULIMBB'); // x1000kg ÷ 1000 = 1:1 (cada big bag = 1 tonelada de MP)
+      const qtd25 = tonelagem.tonCAULIM25 || 0;          // (22/12) pelo peso do saco do plano
+      const qtdBigBag = tonelagem.tonCAULIMBB || 0;       // (22/12) pelo peso do big bag do plano (antes: 1 bag = 1 t fixo)
       const qtdGranel = tonelagem.tonCAULIMGRANEL || 0; // já em toneladas
       return qtd25 + qtdBigBag + qtdGranel;
     }
@@ -1190,6 +1191,21 @@ function qtdParaToneladas(destino, qtd, pesos) {
     case 'CAULIMGRANEL': return qtd; // já vem em toneladas
     default: return 0;
   }
+}
+
+/* (22/12) Toneladas REAIS de um item apontado. Big bag que não é de 1.000 kg (ex.: "Big Bag Caulim
+   Branco 01 1250kg") pesa o que o nome diz — antes todo big bag virava 1 t e o 1250 kg perdia 250 kg
+   por bag na tonelagem, no custo/t e no faturamento do realizado. Os demais seguem os pesos do plano. */
+// (22/12) Topdry: produzido só para a Felisbina — não é produto nem custo deste módulo
+const _ehTopdry = (nome) => /top\s*dry/i.test(String(nome || ''));
+function _kgBagDoNome(nome) {
+  const m = /(\d{3,4})\s*kg\b/i.exec(String(nome || ''));
+  const kg = m ? Number(m[1]) : 0;
+  return kg >= 500 && kg <= 2000 ? kg : 0;
+}
+function tonItemReal(bucket, qtd, nomeProduto, pesos) {
+  if (bucket === 'CAULIMBB') { const kg = _kgBagDoNome(nomeProduto); if (kg) return (Number(qtd) || 0) * kg / 1000; }
+  return qtdParaToneladas(bucket, qtd, pesos);
 }
 
 // Tonelagem produzida, por bloco (linha física) e por linha de custo — usado tanto
@@ -3233,6 +3249,8 @@ async function carregarRealizado(forcar) {
         .select('id,data,modulo,item_chave,item_nome,unidade,qtd,linha,custo_item,origem_tabela,origem_id,obs,lote_id,lote_tipo,lote_data,custo_unit,custo_status,custo_fonte,fornecedor,documento,valor,funcionario_id')
         .gte('data', per.ini).lte('data', per.fim));
       r.custoLotes = lotes && !lotes.error ? (lotes.data || []) : [];
+      // (22/12) lenha/pallet/saco baixados pela OP do Topdry (Felisbina) não entram no custo
+      r.custoLotes = r.custoLotes.filter((c) => !_ehTopdry(c.item_nome) && !(/OP-[A-Z]+-\d{8}-\d+/.test(c.obs || '') && ((prod.data || []).some((o) => o.op_numero && (c.obs || '').includes(o.op_numero) && (o.produtos_op || []).length && (o.produtos_op || []).every((x) => _ehTopdry(x.produto) || _ehTopdry(x.linha_produto))))));
     } catch (e) { r.custoLotes = []; }
     /* (09/12) Itens de nota fiscal APLICADOS DIRETO (migration 207 / Entrada por NF em
        solicitacoes.html): o custo entra na data da nota, no item do plano da natureza
@@ -3276,9 +3294,17 @@ async function carregarRealizado(forcar) {
       r.expedicao = ex && !ex.error ? (ex.data || []) : [];
     } catch (e) { r.entradasNF = r.entradasNF || []; r.fechLenha = r.fechLenha || []; r.entradasDiesel = []; }
     r.ops = prod.data || [];
+    const _insNome = {}; (insu.data || []).forEach((i) => { _insNome[i.id] = i.nome; });
+    const nomeInsumoTmp = (id) => _insNome[id] || '';
     const nomeInsumo = {}; (insu.data || []).forEach((i) => { nomeInsumo[i.id] = i; });
+    /* (22/12) TOPDRY NÃO É CUSTO DESTE MÓDULO: é produzido na Linha 3 só para a Felisbina (baldrame, rodapé…).
+       A OP do Topdry, o saco pardo e o pallet/lenha que ela baixou saem do realizado — antes o saco pardo
+       caía na EMBALAGEM 20 Kg. As horas da linha continuam na capacidade (a máquina trabalhou). */
+    const _opsTopdry = new Set(r.ops.filter((o) => { const its = Array.isArray(o.produtos_op) ? o.produtos_op : []; return its.length && its.every((x) => _ehTopdry(x.produto) || _ehTopdry(x.linha_produto)); }).map((o) => o.op_numero).filter(Boolean));
+    r.opsTopdry = [..._opsTopdry];
     const linhaDaOp = {}; r.ops.forEach((o) => { if (o.op_numero) linhaDaOp[o.op_numero] = o.linha; });
-    const movs = (mov.data || []).filter((m) => !/^saldo inicial/i.test(String(m.motivo || '')));
+    const movs = (mov.data || []).filter((m) => !/^saldo inicial/i.test(String(m.motivo || '')))
+      .filter((m) => !(m.origem === 'OP' && _opsTopdry.has(m.origem_id)) && !_ehTopdry(m.produto) && !_ehTopdry((nomeInsumoTmp(m.insumo_id) || '')));
     /* Custo de lançamento sem custo_unitario (acerto da planilha, MP sem custo no
        cadastro): 1º média ponderada das baixas por OP do mesmo insumo no período,
        2º custo do cadastro. Sem nenhum dos dois fica 0 e a linha do plano usa o
@@ -3368,7 +3394,10 @@ async function carregarRealizado(forcar) {
     (padr.data || []).forEach((x) => { r.padroes[String(x.peca || '').toLowerCase()] = { novo: Number(x.peso_novo) || 0, descarte: Number(x.peso_descarte) || 0 }; });
     r.diesel = (abast.data || []).map((a) => ({ tipo: String(a.tipo_veiculo || '').toLowerCase(), litros: Number(a.litros) || 0, data: String(a.data || '').slice(0, 10), veiculo: a.veiculo_nome || a.terceiro_nome || '', placa: a.veiculo_placa || '' }));
     const comPreco = (entr.data || []).filter((e) => Number(e.valor_litro) > 0);
-    r.precoDiesel = comPreco.length ? comPreco.reduce((a, e) => a + Number(e.valor_litro), 0) / comPreco.length : 0;
+    // (22/12) média PONDERADA pelos litros das últimas entradas (antes: média simples — uma nota pequena pesava igual a um caminhão cheio)
+    const _lt = comPreco.reduce((a, e) => a + (Number(e.litros) || 0), 0);
+    r.precoDiesel = !comPreco.length ? 0 : (_lt > 0 ? comPreco.reduce((a, e) => a + (Number(e.litros) || 0) * Number(e.valor_litro), 0) / _lt
+                                                    : comPreco.reduce((a, e) => a + Number(e.valor_litro), 0) / comPreco.length);
   } catch (e) {
     console.error('Realizado: erro ao carregar', e);
     r.erro = e && e.message ? e.message : String(e);
@@ -3418,11 +3447,11 @@ function _realProducao(real) {
     itens.forEach((x) => {
       const bucket = _realBucketDoNome(x.linha_produto) || _realBucketDoNome(x.produto);
       const qtdBruta = Number(x.total_sacos) || 0;
-      if (!bucket) { if (qtdBruta > 0) semMapa.push(x.linha_produto || x.produto || '?'); return; }
+      if (!bucket) { if (qtdBruta > 0 && !_ehTopdry(x.produto) && !_ehTopdry(x.linha_produto)) semMapa.push(x.linha_produto || x.produto || '?'); return; }   // (22/12) Topdry é da Felisbina: fora de propósito
       // granel vem em kg -> vira tonelada; os demais são sacos/bags e passam direto
       const sacos = _realQtdApontada(bucket, qtdBruta);
       const pallets = (x.pallets || []).reduce((a, pp) => a + (Number(pp.qtd) || 0), 0);
-      const ton = qtdParaToneladas(bucket, sacos, state.pesos);
+      const ton = tonItemReal(bucket, sacos, x.produto, state.pesos);
       porLinha[linha] = porLinha[linha] || {};
       const c = porLinha[linha][bucket] = porLinha[linha][bucket] || { sacos: 0, ton: 0, pallets: 0, ops: 0, perda: 0 };
       c.sacos += sacos; c.ton += ton; c.pallets += pallets; c.ops += 1;
@@ -4113,7 +4142,7 @@ function _realGraficoAvanco(cons, escopo) {
       if (op.data !== key || (op.linha || '(sem linha)') !== escopo) return;
       (Array.isArray(op.produtos_op) ? op.produtos_op : []).forEach((x) => {
         const bk = _realBucketDoNome(x.linha_produto) || _realBucketDoNome(x.produto);
-        if (bk) t += qtdParaToneladas(bk, _realQtdApontada(bk, x.total_sacos), state.pesos);
+        if (bk) t += tonItemReal(bk, _realQtdApontada(bk, x.total_sacos), x.produto, state.pesos);
       });
     });
     return t;
@@ -4295,7 +4324,7 @@ function _realExpedido(real) {
     porLinha[ln] = porLinha[ln] || {};
     const o = porLinha[ln][bk] = porLinha[ln][bk] || { un: 0, ton: 0, cargas: new Set() };
     const un = bk === 'CAULIMGRANEL' ? q / 1000 : q;
-    o.un += un; o.ton += qtdParaToneladas(bk, un, state.pesos); o.cargas.add(c.ordem_numero || c.id);
+    o.un += un; o.ton += tonItemReal(bk, un, it.produto, state.pesos); o.cargas.add(c.ordem_numero || c.id);
   }));
   return { porLinha, semMapa: [...semMapa] };
 }
@@ -4625,7 +4654,7 @@ function renderPlanRealizado(r) {
     + (() => {
         if (escopo !== '__TOTAL__') return '';
         const ids = new Set((state.insumos || []).filter((x) => !x.removido).map((x) => x.id));
-        const sem = ((real || {}).custoNF || []).filter((c) => { const d = _donoNF(c); return !d || !ids.has(d) || !!(REAL_FONTE_COMPART[d] || {}).fonte; });
+        const sem = ((real || {}).custoNF || []).filter((c) => { const d = _donoNF(c); return !d || !ids.has(d); });   // (22/12) item com fonte própria (diesel = bomba) já está no custo por ela — não é "sem item"
         if (!sem.length) return '';
         const g = {};
         sem.forEach((c) => { const k = c.natureza_nome || '(sem natureza)'; const q = g[k] = g[k] || { valor: 0, notas: new Set() }; q.valor += Number(c.valor) || 0; q.notas.add(c.nf_numero); });
@@ -4860,7 +4889,7 @@ function _capItens(o) {
   return (Array.isArray(o.produtos_op) ? o.produtos_op : []).map((it) => {
     const bk = _realBucketDoNome(it.linha_produto) || _realBucketDoNome(it.produto);
     const qtd = _realQtdApontada(bk, Number(it.total_sacos) || 0);
-    return { it, bk, qtd, ton: bk ? qtdParaToneladas(bk, qtd, state.pesos) : 0, un: bk ? UNIDADE_LABEL[bk] : 'un' };
+    return { it, bk, qtd, ton: bk ? tonItemReal(bk, qtd, it.produto, state.pesos) : 0, un: bk ? UNIDADE_LABEL[bk] : 'un' };
   });
 }
 const _capTon = (o) => _capItens(o).reduce((a, x) => a + x.ton, 0);
@@ -5230,6 +5259,19 @@ const _capArqLinks = (arqs) => (Array.isArray(arqs) ? arqs : []).map((a) => `<a 
 const _capSeloCusto = (f) => ({ lancamento: '', media: '<span class="badge badge-warning" style="font-size:9px;" title="Lançamento sem custo: usada a média ponderada das baixas por OP do mês">média do mês</span>',
   cadastro: '<span class="badge badge-warning" style="font-size:9px;" title="Lançamento sem custo e sem média: usado o custo do cadastro do insumo">cadastro</span>',
   sem: '<span class="badge badge-danger" style="font-size:9px;">sem custo</span>' }[f] || '');
+// (22/12) lançamento sem OP: diz o que é (planilha do dia, perda, arredondamento, ajuste) e quais produtos a linha fez no dia
+function _origemSemOP(c) {
+  const o = String(c.obsMov || '') + ' ' + String(c.motivo || '');
+  if (c.tipo === 'perda' || /perda/i.test(o)) return 'Perda do dia <span class="cp-muted">(Controle Diário)</span>';
+  if (/arredond/i.test(o)) return 'Arredondamento <span class="cp-muted">(Controle Diário)</span>';
+  if (/controle di[aá]rio|planilha/i.test(o)) return (c.qtd < 0 ? 'Acerto (devolve)' : 'Consumo do dia') + ' <span class="cp-muted">(Controle Diário)</span>';
+  return (c.qtd < 0 ? 'Ajuste de estoque' : 'Baixa manual') + ' <span class="cp-muted">(sem OP)</span>';
+}
+function _produtosDoDia(data, linha) {
+  const ps = [...new Set(((state._real || {}).ops || []).filter((o) => o.data === data && (!linha || o.linha === linha))
+    .flatMap((o) => (Array.isArray(o.produtos_op) ? o.produtos_op : []).map((x) => x.produto)).filter((n) => n && !_ehTopdry(n)))];
+  return ps.length ? `<span class="cp-muted" style="font-size:10.5px;" title="Produtos que a linha fez neste dia">${ps.map(esc).join(', ')}</span>` : '<span class="cp-muted" style="font-size:10.5px;">linha sem OP no dia</span>';
+}
 function _capTelaInsumo(nav) {
   const escopo = nav.a, id = nav.b;
   const r = computar(state); const cons = _realConsolidar(r);
@@ -5288,10 +5330,10 @@ function _capTelaInsumo(nav) {
     lancHtml += ls.length ? `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Dia</th><th>Origem</th><th>Linha</th><th>Produto</th><th class="cp-num">Qtd</th><th class="cp-num">Ficha técnica</th><th class="cp-num">R$/un</th><th class="cp-num">Valor</th></tr></thead>
       <tbody>${ls.map((c) => `<tr>
         <td style="white-space:nowrap;">${_fmtDataCurta(c.data)} <span class="cp-muted">${_capDiaSem(c.data).slice(0, 3)}</span></td>
-        <td>${c.op ? `<a href="javascript:void 0" class="cp-cap-lnk" style="font-family:monospace;font-size:11px;" onclick="capIr('op','${_capEsc(c.op)}')">${esc(c.op)}</a>` : `<span>${c.tipo === 'perda' ? 'Perda' : 'Consumo do dia'} <span class="cp-muted">(sem OP)</span></span>`}</td>
-        <td>${esc(c.linha || '—')}</td><td>${esc(c.produto || '—')}</td>
+        <td>${c.op ? `<a href="javascript:void 0" class="cp-cap-lnk" style="font-family:monospace;font-size:11px;" onclick="capIr('op','${_capEsc(c.op)}')">${esc(c.op)}</a>` : `<span title="${esc(c.obsMov || '')}">${_origemSemOP(c)}</span>`}</td>
+        <td>${esc(c.linha || '—')}</td><td>${c.produto ? esc(c.produto) : _produtosDoDia(c.data, c.linha)}</td>
         <td class="cp-num">${_fmtQ(c.qtd, un)}${c._rateado ? `<div class="cp-muted" style="font-size:10px;">${fmtPct(c._fatia, 1)} de ${_fmtQ(c._brutoQtd, un)}</div>` : (c._medido && c._brutoQtd !== c.qtd ? `<div class="cp-muted" style="font-size:10px;">de ${_fmtQ(c._brutoQtd, un)} baixados</div>` : '')}</td>
-        <td class="cp-num">${c.qtdTeorica ? _fmtQ(c.qtdTeorica * (c._fatia != null ? c._fatia : 1), un) : '—'}</td>
+        <td class="cp-num">${c.qtdTeorica ? _fmtQ(c.qtdTeorica * (c._fatia != null ? c._fatia : 1), un) : `<span class="cp-muted" style="font-size:10.5px;" title="${c.op ? 'O insumo não está na ficha técnica deste produto (insumos.html)' : 'Lançamento do Controle Diário: não vem de OP, então não tem ficha técnica para comparar'}">${c.op ? 'fora da ficha' : 'não se aplica'}</span>`}</td>
         <td class="cp-num">${fmtBRL(c.custoUnit)} ${c._cuPlano ? '<span class="badge badge-warning" style="font-size:9px;">preço do plano</span>' : _capSeloCusto(c.custoFonte)}</td>
         <td class="cp-num"><strong>${fmtBRL(c.qtd * c.custoUnit)}</strong></td></tr>`).join('')}
         <tr style="font-weight:800;background:#f8fafc;"><td colspan="4">Total (${ls.length} lançamento(s))</td><td class="cp-num">${_fmtQ(ls.reduce((a, c) => a + c.qtd, 0), un)}</td><td></td><td></td><td class="cp-num">${fmtBRL(ls.reduce((a, c) => a + c.qtd * c.custoUnit, 0))}</td></tr></tbody></table></div>` : '<p class="cp-ajuda">Nenhum lançamento neste recorte.</p>';
@@ -5361,9 +5403,15 @@ function _capTelaInsumo(nav) {
   const fechs = id === 'lenha' ? ((state._real || {}).fechLenha || []).filter((f) => f.status !== 'cancelado') : [];
   /* diesel: as entradas vêm do abastecimento.html (bomba), não da Entrada por NF */
   if (id === 'diesel' || id === 'dieselterc') {
+    /* (22/12) a mesma NF de diesel aparecia 2–3 vezes: lançada na Entrada por NF (solicitações) e na entrada da
+       bomba (abastecimento.html). Vale a entrada da bomba; a NF de solicitações só entra se a bomba não tiver ela. */
+    const _nNF = (x) => String(x || '').replace(/\D/g, '').replace(/^0+/, '');
+    const nfsBomba = new Set(((state._real || {}).entradasDiesel || []).map((e) => _nNF(e.nf)).filter(Boolean));
+    const arqDaNF = {};
+    for (let i = entradas.length - 1; i >= 0; i--) if (nfsBomba.has(_nNF(entradas[i].nf_numero))) { const k = _nNF(entradas[i].nf_numero); if ((entradas[i].arquivos || []).length && !arqDaNF[k]) arqDaNF[k] = entradas[i].arquivos; entradas.splice(i, 1); }
     ((state._real || {}).entradasDiesel || []).forEach((e) => {
       const l = Number(e.litros) || 0, vl = Number(e.valor_litro) || (l > 0 && Number(e.valor_danfe) > 0 ? Number(e.valor_danfe) / l : 0);
-      entradas.push({ data: e.data, nf_id: 'd' + e.id, nf_numero: e.nf || ('🟡 pedido ' + (e.pedido_numero || 's/ nº')), arquivos: e.arquivos || [], fornecedor_nome: e.fornecedor || '',
+      entradas.push({ data: e.data, nf_id: 'd' + e.id, nf_numero: e.nf || ('🟡 pedido ' + (e.pedido_numero || 's/ nº')), arquivos: (e.arquivos || []).length ? e.arquivos : (arqDaNF[_nNF(e.nf)] || []), fornecedor_nome: e.fornecedor || '',
         texto_nota: 'Diesel — ' + ((e.abastecimento_bombas || {}).nome || 'bomba'), nome: 'Diesel — ' + ((e.abastecimento_bombas || {}).nome || 'bomba'), qtd: l, unidade: 'L',
         valor: Number(e.valor_danfe) || l * vl, destino: 'estoque', pedidos: e.pedido_numero || '' });
     });
@@ -5373,7 +5421,7 @@ function _capTelaInsumo(nav) {
   if (entradas.length || fechs.length) {
     const totEnt = entradas.reduce((a, e) => a + (Number(e.valor) || 0), 0) + fechs.reduce((a, f) => a + (Number(f.valor_total) || 0), 0);
     entradasHtml = _capH4('📥 Entradas do mês', 'o que foi comprado — clique em 📄 para abrir a nota')
-      + `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">${_capKpi('Comprado no mês', fmtBRL(totEnt), `${new Set(entradas.map((e) => e.nf_id)).size + fechs.length} documento(s)`)}${_capKpi('Consumido (realizado)', fmtBRL(d.valor), 'o que entrou no custo')}${_capKpi('Diferença', fmtBRL(totEnt - d.valor), totEnt - d.valor > 0 ? 'comprado a mais (foi para o estoque)' : 'consumido do estoque anterior', '#475569')}</div>`
+      + `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">${_capKpi('Comprado no mês', fmtBRL(totEnt), `${new Set(entradas.map((e) => String(e.nf_numero || e.nf_id) + '|' + String(e.fornecedor_nome || '').slice(0, 12).toUpperCase())).size + fechs.length} nota(s)`)}${_capKpi('Consumido (realizado)', fmtBRL(d.valor), 'o que entrou no custo')}${_capKpi('Diferença', fmtBRL(totEnt - d.valor), totEnt - d.valor > 0 ? 'comprado a mais (foi para o estoque)' : 'consumido do estoque anterior', '#475569')}</div>`
       + (entradas.length ? `<div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Dia</th><th>NF</th><th>Nota</th><th>Fornecedor</th><th>Item (como está na nota)</th><th class="cp-num">Qtd</th><th class="cp-num">R$/un</th><th class="cp-num">Valor</th><th>Destino</th><th>Pedido</th></tr></thead>
         <tbody>${entradas.map((e) => `<tr><td style="white-space:nowrap;">${_fmtDataCurta(e.data)}</td><td><strong>${esc(e.nf_numero || '')}</strong>${e.serie ? `<span class="cp-muted">/${esc(e.serie)}</span>` : ''}</td>
           <td>${_capArqLinks(e.arquivos) || '<span class="cp-muted">sem arquivo</span>'}</td><td>${esc(e.fornecedor_nome || '')}</td>
@@ -5430,9 +5478,8 @@ function _capTelaInsumo(nav) {
   }
   return kp + decomp
     + (pts.length ? _capH4('📊 Realizado por dia', '') + _capMiniBarrasDia(pts, (v) => fmtBRL(v).replace('R$', '').trim()) : '')
-    + `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(520px,1fr));gap:16px;align-items:start;">
-        <div>${_capH4('🔎 Consumo — de onde vem o realizado', '') + lancHtml}</div>
-        <div>${entradasHtml}</div></div>`
+    + `<div>${_capH4('🔎 Consumo — de onde vem o realizado', '') + lancHtml}</div>
+       <div style="margin-top:14px;">${entradasHtml}</div>`
     + ccHtml + natHtml
     + porLinhaHtml
     + _capH4('🧮 Como o planejado foi calculado', '') + planHtml;
