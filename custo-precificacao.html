@@ -5417,6 +5417,20 @@ function _capTelaInsumo(nav) {
     });
     entradas.sort((a, b) => String(a.data).localeCompare(String(b.data)));
   }
+  /* (22/12) a mesma nota com o mesmo item em mais de uma linha (parte do pedido #194 + parte avulsa) aparecia
+     como se fosse nota duplicada: junta numa linha só, com a quantidade e o valor somados e os pedidos listados. */
+  {
+    const g = new Map();
+    entradas.forEach((e) => {
+      const k = [String(e.nf_numero || e.nf_id), String(e.fornecedor_nome || '').toUpperCase(), String(e.texto_nota || e.nome || ''), e.destino || '', e.data || ''].join('|');
+      const x = g.get(k);
+      if (!x) { g.set(k, { ...e, qtd: Number(e.qtd) || 0, valor: Number(e.valor) || 0, _ped: [e.pedidos ? '#' + e.pedidos : 'avulso'], _n: 1 }); return; }
+      x.qtd += Number(e.qtd) || 0; x.valor += Number(e.valor) || 0; x._n += 1; x._ped.push(e.pedidos ? '#' + e.pedidos : 'avulso');
+      if (!(x.arquivos || []).length && (e.arquivos || []).length) x.arquivos = e.arquivos;
+    });
+    entradas.length = 0;
+    g.forEach((x) => { x.pedidos = x._ped.some((v) => v !== 'avulso') ? [...new Set(x._ped)].map((v) => v.replace(/^#/, '')).join(' + ') : ''; x._pedTxt = [...new Set(x._ped)].join(' + '); entradas.push(x); });
+  }
   let entradasHtml = '';
   if (entradas.length || fechs.length) {
     const totEnt = entradas.reduce((a, e) => a + (Number(e.valor) || 0), 0) + fechs.reduce((a, f) => a + (Number(f.valor_total) || 0), 0);
@@ -5427,7 +5441,7 @@ function _capTelaInsumo(nav) {
           <td>${_capArqLinks(e.arquivos) || '<span class="cp-muted">sem arquivo</span>'}</td><td>${esc(e.fornecedor_nome || '')}</td>
           <td>${esc(e.texto_nota || e.nome || '')}${e.texto_nota && e.texto_nota !== e.nome ? `<div class="cp-muted" style="font-size:10px;">cadastro: ${esc(e.nome)}</div>` : ''}</td>
           <td class="cp-num">${_fmtQ(e.qtd, e.unidade)} <span class="cp-muted">${esc(e.unidade || '')}</span></td><td class="cp-num">${e.qtd ? fmtBRL((Number(e.valor) || 0) / e.qtd) : '—'}</td><td class="cp-num"><strong>${fmtBRL(e.valor)}</strong></td>
-          <td>${e.destino === 'aplicado' ? '🔧 aplicado' : '📦 estoque'}${e.linha ? `<div class="cp-muted" style="font-size:10px;">${esc(e.linha)}</div>` : ''}</td><td>${e.pedidos ? '#' + esc(e.pedidos) : '<span class="cp-muted">avulso</span>'}</td></tr>`).join('')}</tbody></table></div>` : '')
+          <td>${e.destino === 'aplicado' ? '🔧 aplicado' : '📦 estoque'}${e.linha ? `<div class="cp-muted" style="font-size:10px;">${esc(e.linha)}</div>` : ''}</td><td>${e._n > 1 ? `${esc(e._pedTxt)}<div class="cp-muted" style="font-size:10px;">${e._n} linhas da mesma nota</div>` : (e.pedidos ? '#' + esc(e.pedidos) : '<span class="cp-muted">avulso</span>')}</td></tr>`).join('')}</tbody></table></div>` : '')
       + (fechs.length ? `<div class="table-wrap" style="margin-top:6px;"><table style="font-size:12px;"><thead><tr><th>Fechamento</th><th>Fornecedor</th><th>Período</th><th class="cp-num">m³</th><th class="cp-num">R$/m³</th><th class="cp-num">Valor</th><th>NF</th></tr></thead>
         <tbody>${fechs.map((f) => `<tr><td><strong>${esc(f.numero || '')}</strong></td><td>${esc(f.fornecedor_nome || '')}</td><td>${_fmtDataCurta(f.periodo_ini)} a ${_fmtDataCurta(f.periodo_fim)}</td>
           <td class="cp-num">${fmtNum(Number(f.total_m3) || 0, 2)}</td><td class="cp-num">${fmtBRL(f.preco_m3)}</td><td class="cp-num"><strong>${fmtBRL(f.valor_total)}</strong></td>
