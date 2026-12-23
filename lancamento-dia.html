@@ -286,7 +286,9 @@ const N=s=>String(s||'').toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g,'').r
 const num=v=>{ if(v==null||v==='')return null; if(typeof v==='number')return isFinite(v)?v:null; const s=String(v).trim().replace(/\s/g,''); let t=s; if(/,/.test(t)) t=t.replace(/\./g,'').replace(',','.'); const n=parseFloat(t); return isFinite(n)?n:null; };
 const r2=v=>Math.round((Number(v)||0)*100)/100;
 const fN=(v,d=0)=>(Number(v)||0).toLocaleString('pt-BR',{minimumFractionDigits:d,maximumFractionDigits:d});
-const fH=h=>{ h=Number(h)||0; const neg=h<0; h=Math.abs(h); let hh=Math.floor(h), mm=Math.round((h-hh)*60); if(mm===60){hh++;mm=0;} return (neg?'−':'')+hh+'h'+String(mm).padStart(2,'0'); };
+/* horas em DECIMAL, igual à planilha e ao horímetro (17064,78 − 17059,94 = 4,84 h; 7,33 h; 8,40 h) */
+const fH=h=>{ h=Number(h)||0; return (h<0?'−':'')+Math.abs(h).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})+' h'; };
+const fMin=m=>{ m=Math.round(Math.abs(Number(m)||0)); return m>=60?Math.floor(m/60)+'h'+String(m%60).padStart(2,'0'):m+' min'; };
 const fHm=v=>v==null?'—':fN(v,2);
 const toMin=s=>{ if(!s)return null; const m=/^(\d{1,2})[:h.](\d{2})/.exec(String(s).trim()); if(!m)return null; return (+m[1])*60+(+m[2]); };
 const toHM=m=>{ m=((Math.round(m)%1440)+1440)%1440; return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0'); };
@@ -415,7 +417,7 @@ function calcular(d,linha,turno){
   let fator=1, auto=null;
   const falta=lv?0:parMin-pfMin;          // + falta lançar parada · − paradas passaram do parado
   if(!lv){
-    if(falta>1) erros.push(`Faltam ${fH(falta/60)} de parada — lance as paradas até zerar`);
+    if(falta>1) erros.push(`Faltam ${fH(falta/60)} (${fMin(falta)}) de parada — lance as paradas até zerar`);
     if(falta<-1) erros.push(`As paradas passam ${fH(-falta/60)} do tempo parado — confira os horários`);
     if(pfMin>parMin) fator=pfMin>0?parMin/pfMin:0;   // diferença de 1 min de arredondamento
   }
@@ -434,7 +436,7 @@ function calcular(d,linha,turno){
   // continuidade do horímetro (moinho)
   const ant=hfAnterior(linha,turno);
   { const el=prods.filter(p=>p.elevador&&p.hi!=null).sort((a,b)=>a.hi-b.hi); const ae=el.length?hfAnterior(linha,turno,true):null;
-    if(ae&&Math.abs(el[0].hi-ae)>0.05) avisos.push(`Elevador: H.I ${fHm(el[0].hi)} não bate com o último H.F do elevador (${fHm(ae)})`); }
+    void ae; }   // (23/12) sem aviso: o H.I do elevador pode mudar de verdade
   const moinho=prods.filter(p=>!p.elevador&&p.hi!=null).sort((a,b)=>a.hi-b.hi);
   if(ant&&moinho.length&&Math.abs(moinho[0].hi-ant)>0.05) avisos.push(`H.I ${fHm(moinho[0].hi)} não bate com o H.F do turno anterior (${fHm(ant)})`);
   for(let i=1;i<moinho.length;i++) if(moinho[i-1].hf!=null&&Math.abs(moinho[i].hi-moinho[i-1].hf)>0.05) avisos.push(`Entre os produtos o horímetro pulou de ${fHm(moinho[i-1].hf)} para ${fHm(moinho[i].hi)}`);
@@ -597,7 +599,7 @@ function edRender(){
   const parRows=d.paradas.map((x,i)=>`<tr>
       <td><input data-f="paradas.${i}.h_ini" value="${esc(x.h_ini||'')}" placeholder="00:00" inputmode="numeric" maxlength="5" oninput="fmtHora(this);edSet(this)" onblur="fmtHora(this,true);edSet(this)" style="width:78px"></td>
       <td><input data-f="paradas.${i}.h_fim" value="${esc(x.h_fim||'')}" placeholder="00:00" inputmode="numeric" maxlength="5" oninput="fmtHora(this);edSet(this)" onblur="fmtHora(this,true);edSet(this)" style="width:78px"></td>
-      <td class="num big" id="ed-pmin-${i}" style="white-space:nowrap;font-size:14px">${durMin(x.h_ini,x.h_fim)!=null?fH(durMin(x.h_ini,x.h_fim)/60):''}</td>
+      <td class="num big" id="ed-pmin-${i}" style="white-space:nowrap;font-size:14px">${durMin(x.h_ini,x.h_fim)!=null?fH(durMin(x.h_ini,x.h_fim)/60)+'<div style="font-size:11px;color:var(--ink3);font-weight:600">'+fMin(durMin(x.h_ini,x.h_fim))+'</div>':''}</td>
       <td style="min-width:220px"><select data-f="paradas.${i}.motivo" onchange="edSet(this)" class="${x.motivo?'':'wrn'}">${optsMot(x.motivo)}</select></td>
       <td style="min-width:180px"><input data-f="paradas.${i}.obs" value="${esc(x.obs||'')}" placeholder="observação (opcional)" oninput="edSet(this)"></td>
       <td><button class="x" onclick="edRemPar(${i})">×</button></td></tr>`).join('');
@@ -641,14 +643,14 @@ function edResumo(){
   else {
     const tot=Math.max(c.base,0.01), pT=Math.min(100,c.trab/tot*100), pP=Math.min(100-pT,c.pfMin/60/tot*100), pF=Math.max(0,100-pT-pP);
     const f=c.falta;
-    const caixa=f>1?`<div class="falta w">Faltam lançar<b>${fH(f/60)} de parada</b>
+    const caixa=f>1?`<div class="falta w">Faltam lançar<b>${fH(f/60)} de parada</b><span style="font-size:12px">(${fMin(f)})</span>
         <div style="margin-top:8px;font-size:12px;color:var(--ink2)">Se foi tudo um motivo só (ex.: partida/desligamento):</div>
         <div style="display:flex;flex-direction:column;gap:6px;margin-top:4px"><select id="ed-cmot" style="width:100%;border:1px solid #cbd5e1;border-radius:8px;padding:6px;font:600 13px inherit">${optsMot(k==='noite'?'DESLIGAMENTO FABRICA':'PARTIDA DA FABRICA').replace(/<option value="">[^<]*<\/option>/,'')}</select>
         <button class="bt sm pri" style="justify-content:center" onclick="edCompletar()">＋ Lançar o que falta neste motivo</button></div></div>`
-      :f<-1?`<div class="falta bad">As paradas passam<b>${fH(-f/60)}</b><span style="font-size:12px">do tempo parado — confira os horários</span></div>`
+      :f<-1?`<div class="falta bad">As paradas passam<b>${fH(-f/60)}</b><span style="font-size:12px">(${fMin(-f)})</span><br><span style="font-size:12px">do tempo parado — confira os horários</span></div>`
       :`<div class="falta ok">✔ Paradas batendo<b style="font-size:16px">turno pronto</b></div>`;
     conta.innerHTML=`<div class="lab2">Conta do turno (100%)</div>
-      <div class="kv"><span>Turno ${curtoT(_ed.turno).toLowerCase()} (${ehEscala5x2()?'5x2':'6x1'})</span><b>${fH(baseDe(k))}</b></div>
+      <div class="kv"><span>${(_ed.turno.match(/^\d+º/)||[''])[0]} turno — ${curtoT(_ed.turno).toLowerCase()} (${ehEscala5x2()?'5x2':'6x1'}) a 100%</span><b>${fH(baseDe(k))}</b></div>
       <div class="kv"><span>Desligou na refeição?</span><span class="seg"><button class="${_ed.dados.desligou_refeicao!==false?'on':''}" onclick="edRef(true)">Sim</button><button class="${_ed.dados.desligou_refeicao===false?'on':''}" onclick="edRef(false)">Não (+1 h)</button></span></div>
       <div class="kv"><span>Hora extra (horas)</span><input value="${_ed.dados.hora_extra!=null?vIn(r2(_ed.dados.hora_extra)):''}" placeholder="0" inputmode="decimal" oninput="edHE(this)" onblur="edResumo()" style="width:80px;border:1px solid #cbd5e1;border-radius:8px;padding:5px 8px;font:700 14px inherit;text-align:right"></div>
       ${_ed.dados.hora_extra>0?`<div class="kv"><span>Base com hora extra</span><b>${fH(c.baseTurno)}</b></div>`:''}
@@ -678,7 +680,7 @@ function edSet(el,full){
     if(k==='produto') p.cap=null;
     if(k==='conchas'){ const c=document.getElementById('ed-kg-'+i); if(c) c.textContent=v!=null?fN(v*KG_CONCHA)+' kg':''; } }
   if(path[0]==='paradas'){ const x=_ed.dados.paradas[+path[1]];
-    if(k==='h_ini'||k==='h_fim'){ const c=document.getElementById('ed-pmin-'+path[1]); const m=durMin(x.h_ini,x.h_fim); if(c) c.textContent=m!=null?fH(m/60):''; }
+    if(k==='h_ini'||k==='h_fim'){ const c=document.getElementById('ed-pmin-'+path[1]); const m=durMin(x.h_ini,x.h_fim); if(c) c.innerHTML=m!=null?fH(m/60)+'<div style="font-size:11px;color:var(--ink3);font-weight:600">'+fMin(m)+'</div>':''; }
     if(k==='motivo') el.classList.toggle('wrn',!v); }
   edMudou(full);
 }
