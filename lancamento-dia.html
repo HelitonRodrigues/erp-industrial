@@ -1194,7 +1194,8 @@ async function carregarPA(silencioso){
     o.prod+=x.q; o.prodD+=x.q; if(x.status==='reprovado'){ o.rep+=x.q; o.repD+=x.q; } else if(x.status==='em_analise'&&o.quar) o.anal+=x.q; });
   /* em análise = só a do DIA (igual planilha/fechamento.html); lançado no dia (pa_ajustes 'em_analise') manda */
   { const an={}; PA.filter(r=>r.motivo==='em_analise'&&r.data===D).forEach(r=>{ const k=N(r.produto); an[k]=(an[k]||0)+(Number(r.sacos)||0); });
-    Object.entries(an).forEach(([k,v])=>{ if(P[k]&&P[k].quar) P[k].anal=v; }); }
+    Object.values(P).forEach(o=>{ o.analAuto=o.anal; });                  // o que as OPs do dia em análise dão
+    Object.entries(an).forEach(([k,v])=>{ if(P[k]&&P[k].quar){ P[k].anal=v; P[k].analLanc=v; } }); }
   cargas.forEach(c=>(c.itens||[]).forEach(i=>{ if(!i||i.doador||!i.produto||/\(felisbina\)/i.test(i.produto)) return; const k=N(i.produto), o=pk(k,i.produto), d=String(c.data).slice(0,10);
     const q=(i.unidade==='t'||Number(i.ton)>0)?Number(i.ton)*1000:Number(i.sacos)||0; if(dep(o,d)){ o.carr+=q; if(d===D) o.carrD+=q; } }));
   dsm.forEach(r=>{ const k=N(r.produto), o=pk(k,r.produto), d=String(r.data).slice(0,10), q=Number(r.kg)||0; if(dep(o,d)){ o.carr+=q; if(d===D) o.carrD+=q; } });
@@ -1203,13 +1204,17 @@ async function carregarPA(silencioso){
   PA.filter(r=>r.motivo==='diferenca').forEach(r=>{ const k=N(r.produto), o=pk(k,r.produto); if(dep(o,r.data)){ o.dif+=Number(r.sacos)||0; if(r.data===D) o.difD+=Number(r.sacos)||0; } });
   Object.values(P).forEach(o=>{ o.ontem=o.ei+(o.prod-o.prodD)-(o.rep-o.repD)-(o.dif-o.difD)-(o.carr-o.carrD); });
   let val=_pa?_pa.val:JSON.parse(JSON.stringify(rascunhoDe('produto').val||{}));
+  let an=_pa?_pa.an:JSON.parse(JSON.stringify(rascunhoDe('produto').an||{}));
+  Object.values(P).forEach(o=>{ if(an[o.k]==null&&o.analLanc!=null&&Math.abs(o.analLanc-o.analAuto)>1e-9) an[o.k]=String(o.analLanc).replace('.',','); });
   Object.values(P).forEach(o=>{ if(val[o.k]==null&&Math.abs(o.difD)>1e-9) val[o.k]=String(o.difD).replace('.',','); });
-  _pa={P,ordem,val};
+  _pa={P,ordem,val,an};
   if(!silencioso) renderPA();
 }
 const paLista=()=>_pa?_pa.ordem.map(k=>_pa.P[k]).filter(o=>!o.fora||Math.abs(o.ontem)>0.001||o.prodD||o.carrD||o.difD||o.anal||o.repD):[];
 function paDifV(o){ const v=_pa.val[o.k]; if(v==null||v==='') return 0; const n=num(v); return n==null?NaN:n; }
-const paAtual=o=>o.ontem+o.prodD-o.anal-o.repD-o.carrD-(paDifV(o)||0);
+/* em análise: o lançador pode ajustar (o laboratório demora a aprovar no sistema) — vazio = o que as OPs do dia dão */
+function paAnal(o){ if(!o.quar) return 0; const v=_pa.an&&_pa.an[o.k]; if(v==null||v==='') return o.analAuto||0; const n=num(v); return n==null?NaN:n; }
+const paAtual=o=>o.ontem+o.prodD-(paAnal(o)||0)-o.repD-o.carrD-(paDifV(o)||0);
 function avisoCF(){ if(!_cfora.length) return '';
   return `<div style="border:1.5px solid #f59e0b;background:#fffbeb;border-radius:12px;padding:10px 12px;margin-bottom:10px;font-size:13px;color:#78350f;">🚧 <b>Carga fora da fábrica</b> — já descontada do estoque, ainda não voltou:${_cfora.map(c=>`<div style="margin-top:4px;"><b>${esc(c.placa)}</b> · ordem ${esc(c.ordem_numero)} · ${(c.produtos||[]).map(p=>esc(p.produto)+' '+fQ(Number(p.sacos)||0)).join(' + ')} · ${esc(c.motivo)}</div>`).join('')}</div>`; }
 function renderPA(){
@@ -1219,7 +1224,7 @@ function renderPA(){
   lista.forEach(o=>{ const g=grupoDe(o); if(g!==g0){ h+=`<tr class="g"><td colspan="8">${g}</td></tr>`; g0=g; }
     const v=_pa.val[o.k], at=paAtual(o);
     h+=`<tr><td title="${esc(o.nome)}"><b>${esc(o.rot)}</b></td>
-      <td class="c-ont">${fQ(o.ontem)}</td><td class="c-prod">${fQ(o.prodD)}</td><td class="c-ana">${fQ(o.anal)}</td><td class="c-rep">${fQ(o.repD)}</td><td class="c-car">${fQ(o.carrD)}</td>
+      <td class="c-ont">${fQ(o.ontem)}</td><td class="c-prod">${fQ(o.prodD)}</td><td class="c-ana">${o.quar?`<input data-k="${esc(o.k)}" data-a="1" value="${esc((_pa.an||{})[o.k]||'')}" placeholder="${o.analAuto?fN(o.analAuto):'0'}" oninput="paAnSet(this)" class="${(_pa.an||{})[o.k]?'mud':''}" title="Vazio = o que está em análise pelas OPs do dia">`:fQ(0)}</td><td class="c-rep">${fQ(o.repD)}</td><td class="c-car">${fQ(o.carrD)}</td>
       <td class="c-dif"><input data-k="${esc(o.k)}" value="${esc(v||'')}" oninput="paSet(this)" class="${v?'mud':''}"></td>
       <td class="c-at fim" id="pa-at-${esc(o.k)}">${fQ(at)}</td></tr>`; });
   document.getElementById('pa-tab').innerHTML=h+'</tbody>';
@@ -1228,17 +1233,30 @@ function renderPA(){
   document.getElementById('pa-info').innerHTML=(dif?`<span class="tg warn">${dif} diferença(s)</span> `:'<span class="tg ok">sem diferença</span> ')+(neg?`<span class="tg bad">${neg} negativo(s)</span>`:'');
   renderSteps();
 }
+function paAnSet(el){ const k=el.dataset.k; _pa.an=_pa.an||{}; const t=el.value.trim(); if(t) _pa.an[k]=t; else delete _pa.an[k]; el.classList.toggle('mud',!!t);
+  document.getElementById('pa-at-'+k).innerHTML=fQ(paAtual(_pa.P[k]));
+  agendarPasso('produto',()=>({val:_pa.val,an:_pa.an})); }
 function paSet(el){ const k=el.dataset.k; _pa.val[k]=el.value.trim()||null; if(!_pa.val[k]) delete _pa.val[k]; el.classList.toggle('mud',!!el.value.trim());
   document.getElementById('pa-at-'+k).innerHTML=fQ(paAtual(_pa.P[k]));
-  agendarPasso('produto',()=>({val:_pa.val})); }
+  agendarPasso('produto',()=>({val:_pa.val,an:_pa.an})); }
 function mudancasPA(){ const mud=[]; let ruim=null;
   if(!_pa) return {mud,ruim};
-  for(const o of Object.values(_pa.P)){ const d=paDifV(o); if(isNaN(d)){ ruim=o.rot; continue; } if(Math.abs(d-o.difD)>0.0005) mud.push({o,dif:d}); }
+  for(const o of Object.values(_pa.P)){ const d=paDifV(o); if(isNaN(d)){ ruim=o.rot; continue; } if(Math.abs(d-o.difD)>0.0005) mud.push({o,dif:d});
+    if(o.quar){ const a=paAnal(o); if(isNaN(a)){ ruim=o.rot; continue; }
+      const alvo=(_pa.an&&_pa.an[o.k]!=null&&_pa.an[o.k]!=='')?a:null;      // null = volta ao automático (apaga o ajuste do dia)
+      const atual=o.analLanc!=null?o.analLanc:null;
+      if(!(alvo==null&&atual==null)&&!(alvo!=null&&atual!=null&&Math.abs(alvo-atual)<0.0005)) mud.push({o,anal:alvo,tipo:'an'}); } }
   return {mud,ruim}; }
 async function gravarPA(){
   const {mud}=mudancasPA(); if(!mud.length) return 0; const D=_data, u=getUser();
   const {data:old,error:eo}=await _supabase.from('pa_ajustes').select('id,produto').eq('data',D).eq('motivo','diferenca'); if(eo) throw eo;
-  for(const x of mud){
+  const {data:oldA,error:ea}=await _supabase.from('pa_ajustes').select('id,produto').eq('data',D).eq('motivo','em_analise'); if(ea) throw ea;
+  for(const x of mud.filter(m=>m.tipo==='an')){   // em análise do dia: o lançado manda (igual fechamento.html)
+    const ids=(oldA||[]).filter(r=>N(r.produto)===x.o.k).map(r=>r.id);
+    if(ids.length){ const {error}=await _supabase.from('pa_ajustes').delete().in('id',ids); if(error) throw error; }
+    if(x.anal!=null){ const {error}=await _supabase.from('pa_ajustes').insert({data:D,produto:x.o.nome,sacos:x.anal,motivo:'em_analise',responsavel:u?.nome||null,obs:'Em análise ajustado no lançamento do dia '+D.split('-').reverse().slice(0,2).join('/')}); if(error) throw error; }
+  }
+  for(const x of mud.filter(m=>m.tipo!=='an')){
     const ids=(old||[]).filter(r=>N(r.produto)===x.o.k).map(r=>r.id);
     if(ids.length){ const {error}=await _supabase.from('pa_ajustes').delete().in('id',ids); if(error) throw error; }
     if(x.dif){ const {error}=await _supabase.from('pa_ajustes').insert({data:D,produto:x.o.nome,sacos:x.dif,motivo:'diferenca',responsavel:u?.nome||null,obs:'Diferença de estoque do fechamento '+D.split('-').reverse().slice(0,2).join('/')}); if(error) throw error; }
@@ -1576,6 +1594,7 @@ async function renderFim(){
   const pa=mudancasPA(); if(pa.ruim) bloq.push(`Estoque acabado: número inválido em ${esc(pa.ruim)}`);
   const paL=paLista(); paL.filter(o=>paAtual(o)<-0.001).forEach(o=>avis.push(`Estoque acabado: <b>${esc(o.rot)}</b> fica negativo (${fN(paAtual(o))})`));
   const paDifs=paL.filter(o=>paDifV(o));
+  const paAn=paL.filter(o=>o.quar&&(_pa.an||{})[o.k]);
   const ir=insRuim(); if(ir) bloq.push(`Insumos: número inválido em ${esc(ir)}`);
   if(_ins) _ins.lista.forEach(i=>{ const k=insCalc(_ins.por[i.id]); if(k.est<-0.001) avis.push(`Insumos: <b>${esc(i.nome)}</b> fica negativo (${fN(k.est,2)})`); });
   const nAbs=_abs?_abs.novos.length:0, lAbs=_abs?_abs.novos.reduce((s,n)=>s+n.litros,0):0;
@@ -1591,7 +1610,7 @@ async function renderFim(){
     <div class="rc ${bloq.some(x=>/ · /.test(x))?'bad':''}"><div class="lab2">1 · Produção</div><div class="big">${fila.length} turno(s) · ${nOps} OP(s) a gravar</div>
       ${_linhas.map(l=>ln(esc(l.nome),`${porL[l.nome].n}/${TURNOS.length} turnos ${porL[l.nome].bad?'✖':porL[l.nome].n===TURNOS.length?'✔':''}`,porL[l.nome].bad?'neg':porL[l.nome].n===TURNOS.length?'okc':'')).join('')}</div>
     <div class="rc ${paDifs.length?'w':''}"><div class="lab2">2 · Estoque acabado</div><div class="big">${paDifs.length} diferença(s)</div>
-      ${paDifs.map(o=>ln(esc(o.rot),paDifV(o)>0?'faltou '+fN(paDifV(o)):'sobrou '+fN(-paDifV(o)),'warnc')).join('')||ln('todos','sem diferença','okc')}</div>
+      ${paDifs.map(o=>ln(esc(o.rot),paDifV(o)>0?'faltou '+fN(paDifV(o)):'sobrou '+fN(-paDifV(o)),'warnc')).join('')||ln('todos','sem diferença','okc')}${paAn.map(o=>ln(esc(o.rot)+' <small>(em análise)</small>',fN(paAnal(o)),'warnc')).join('')}</div>
     <div class="rc"><div class="lab2">3 · Insumos</div><div class="big">${insTemAlgo()?'com lançamentos':'só automático'}</div>${ln('consumo das OPs','automático','okc')}</div>
     <div class="rc"><div class="lab2">4 · Abastecimento</div><div class="big">${fN(lAbs,1)} L novos</div>${ln('Abastecimentos a gravar',nAbs)}${ln('Já no sistema no dia',_abs?_abs.reg.length:0)}</div>
     <div class="rc"><div class="lab2">5 · Felisbina</div><div class="big">${fN(felProd)} produzido(s)</div>${ln('Movimentos a gravar',fel.itens.length)}${ln('Diferenças',felDifs,felDifs?'warnc':'')}</div>
@@ -1621,7 +1640,7 @@ async function fecharDia(){
     const fila=filaProducao();
     if(fila.length&&!(await bpfRotuloOk(fila))){ b.disabled=false; b.innerHTML='🔒 Fechar o dia e salvar tudo'; return; }
     if(fila.length){ passo('Gravando a produção'); const r=await gravarProducao(fila); feito.push(`${r.ok} turno(s) de produção`); falhas.push(...r.falhas); await recarregarOps(); }
-    passo('Gravando o estoque acabado'); try{ const n=await gravarPA(); if(n) feito.push(`diferença em ${n} produto(s)`); await salvarPasso('produto','lancado',{val:_pa?_pa.val:{}}); }catch(e){ falhas.push('Estoque acabado: '+(e.message||e)); }
+    passo('Gravando o estoque acabado'); try{ const n=await gravarPA(); if(n) feito.push(`diferença em ${n} produto(s)`); await salvarPasso('produto','lancado',{val:_pa?_pa.val:{},an:_pa?_pa.an:{}}); }catch(e){ falhas.push('Estoque acabado: '+(e.message||e)); }
     passo('Gravando insumos'); try{ const n=await gravarIns(); if(n) feito.push(`${n} movimento(s) de insumo`); await salvarPasso('insumos','lancado',{val:_ins?_ins.val:{}}); }catch(e){ falhas.push('Insumos: '+(e.message||e)); }
     passo('Gravando abastecimentos'); try{ const n=await gravarAbs(); if(n) feito.push(`${n} abastecimento(s)`); await salvarPasso('abastecimento','lancado',{novos:[]}); if(_abs) _abs.novos=[]; }catch(e){ falhas.push('Abastecimento: '+(e.message||e)); }
     passo('Gravando a Felisbina'); try{ const n=await gravarFel(); if(n) feito.push(`${n} movimento(s) da Felisbina`); await salvarPasso('felisbina','lancado',{val:felLimpo()}); }catch(e){ falhas.push('Felisbina: '+(e.message||e)); }
