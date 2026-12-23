@@ -277,6 +277,7 @@ let _R={};          // rascunhos do dia: chave linha|turno → linha da tabela l
 let _ops=[];        // OPs do dia (producao)
 let _todasOps=[];   // OPs de D e D+1 (inclui provisórias de qualquer turno)
 let _hist=[];       // OPs dos dias anteriores (horímetro)
+let _histElev=[];   // Linha 3: OPs dos últimos 120 dias (horímetro do elevador de caneca)
 let _rot={};        // rótulos do totem: linha|produto → pallets
 let _ed=null, _edKey='', _salvarT=null;
 
@@ -338,6 +339,9 @@ async function carregar(){
     _supabase.from('producao').select('data,linha,turno,produtos_op').gte('data',d7).lte('data',_data),
     _supabase.from('escalas').select('*').lte('periodo_inicio',_data).gte('periodo_fim',_data),
     _supabase.from('rotulos_impressos').select('linha,produto,descartado_em').eq('dia',_data).limit(5000)]);
+  { const d120=_iso(new Date(new Date(_data+'T12:00').getTime()-120*864e5));
+    const {data:he}=await _supabase.from('producao').select('data,linha,turno,produtos_op').eq('linha','Linha 3').gte('data',d120).lte('data',_data);
+    _histElev=(he||[]).filter(o=>o.data<_data||turnoK(o.turno)==='madrugada'); }
   _R={}; (ra.data||[]).forEach(r=>{ if(r.linha==='DIA'){ if(r.data===_data) _R['DIA|'+r.turno]=r; return; } if(doDia(r.data,r.turno)) _R[chave(r.linha,r.turno)]=r; });
   _todasOps=op.data||[]; _ops=_todasOps.filter(o=>doDia(o.data,o.turno)); _hist=(hi.data||[]).filter(o=>o.data<_data||turnoK(o.turno)==='madrugada'); _escalas=es.data||[];
   _rot={}; (ro.data||[]).filter(x=>!x.descartado_em).forEach(x=>{ const k=x.linha+'|'+N(x.produto); _rot[k]=(_rot[k]||0)+1; });
@@ -369,18 +373,22 @@ function optsFunc(sel,doEscala){
 
 /* ═══════════════════════ HORÍMETRO ═══════════════════════ */
 const ehElevador=(linha,hi)=>linha==='Linha 3'&&hi!=null&&hi>0&&hi<(parseFloat((_linhas.find(l=>l.nome==='Linha 3')||{}).horimetro)||0)-5000;
-/* H.F do turno anterior (o H.I sugerido) — moinho, sem o elevador da Linha 3 */
-function hfAnterior(linha,turno){
+/* Linha 3 tem 2 horímetros: o do MOINHO (principal) e o do ELEVADOR DE CANECA (Liga c/ impermeabilizante, Topdry —
+   o moinho fica parado). Cada produto diz de qual horímetro são as horas; o H.I vem do último H.F do MESMO horímetro. */
+const itElev=(linha,it)=>!!(it&&(it.elevador||ehElevador(linha,parseFloat(it.hi))));
+/* H.F do turno anterior (o H.I sugerido) — do horímetro pedido (moinho ou elevador) */
+function hfAnterior(linha,turno,elev){
+  elev=!!elev;
   const idx=TURNOS.findIndex(t=>t.nome===turno);
-  for(let i=idx-1;i>=0;i--){ const mx=maxHf(linha,TURNOS[i].nome); if(mx) return mx; }
-  let mx=0; _hist.filter(o=>o.linha===linha).forEach(o=>(o.produtos_op||[]).forEach(it=>{ if(it&&!it.elevador){ const v=parseFloat(it.hf); if(isFinite(v)&&v>mx)mx=v; } }));
+  for(let i=idx-1;i>=0;i--){ const mx=maxHf(linha,TURNOS[i].nome,elev); if(mx) return mx; }
+  let mx=0; [..._hist,...(elev?_histElev:[])].filter(o=>o.linha===linha).forEach(o=>(o.produtos_op||[]).forEach(it=>{ if(it&&itElev(linha,it)===elev){ const v=parseFloat(it.hf); if(isFinite(v)&&v>mx)mx=v; } }));
   return mx||null;
 }
-function maxHf(linha,turno){
-  const r=_R[chave(linha,turno)];
+function maxHf(linha,turno,elev){
+  elev=!!elev; const r=_R[chave(linha,turno)];
   let mx=0;
-  if(r&&r.status!=='nao_rodou') (r.dados.produtos||[]).forEach(p=>{ if(!p.elevador){ const v=num(p.hf); if(v&&v>mx)mx=v; } });
-  else if(!r) opsDoTurno(linha,turno).forEach(o=>(o.produtos_op||[]).forEach(it=>{ if(it&&!it.elevador){ const v=parseFloat(it.hf); if(isFinite(v)&&v>mx)mx=v; } }));
+  if(r&&r.status!=='nao_rodou') (r.dados.produtos||[]).forEach(p=>{ if(itElev(linha,p)===elev){ const v=num(p.hf); if(v&&v>mx)mx=v; } });
+  else if(!r) opsDoTurno(linha,turno).forEach(o=>(o.produtos_op||[]).forEach(it=>{ if(it&&itElev(linha,it)===elev){ const v=parseFloat(it.hf); if(isFinite(v)&&v>mx)mx=v; } }));
   return mx||null;
 }
 const opsDoTurno=(linha,turno)=>_ops.filter(o=>o.linha===linha&&o.turno===turno&&o.data===tData(turno)&&!/^PROVIS/i.test(o.obs||''));
@@ -425,6 +433,8 @@ function calcular(d,linha,turno){
   if(!lv&&!d.encarregado) avisos.push('Sem encarregado (não achei na escala)');
   // continuidade do horímetro (moinho)
   const ant=hfAnterior(linha,turno);
+  { const el=prods.filter(p=>p.elevador&&p.hi!=null).sort((a,b)=>a.hi-b.hi); const ae=el.length?hfAnterior(linha,turno,true):null;
+    if(ae&&Math.abs(el[0].hi-ae)>0.05) avisos.push(`Elevador: H.I ${fHm(el[0].hi)} não bate com o último H.F do elevador (${fHm(ae)})`); }
   const moinho=prods.filter(p=>!p.elevador&&p.hi!=null).sort((a,b)=>a.hi-b.hi);
   if(ant&&moinho.length&&Math.abs(moinho[0].hi-ant)>0.05) avisos.push(`H.I ${fHm(moinho[0].hi)} não bate com o H.F do turno anterior (${fHm(ant)})`);
   for(let i=1;i<moinho.length;i++) if(moinho[i-1].hf!=null&&Math.abs(moinho[i].hi-moinho[i-1].hf)>0.05) avisos.push(`Entre os produtos o horímetro pulou de ${fHm(moinho[i-1].hf)} para ${fHm(moinho[i].hi)}`);
@@ -570,14 +580,14 @@ function edRender(){
     const gr=lv&&ehGranel(p.produto);
     return `<tr>
       <td><span class="nn">${i+1}</span></td>
-      <td style="min-width:220px"><select data-f="produtos.${i}.produto" onchange="edSet(this,true)">${optsProd(_ed.linha,p.produto)}</select></td>
-      <td><input data-f="produtos.${i}.hi" inputmode="decimal" value="${vIn(p.hi)}" oninput="edSet(this)" style="width:112px" class="${p._hiAuto&&p.hi!=null?'auto-in':''}">
-          ${p._hiAuto&&p.hi!=null?`<div class="hint">↳ ${i?'final do produto '+i:'final da última produção'}</div>`:''}</td>
-      <td><input data-f="produtos.${i}.hf" inputmode="decimal" value="${vIn(p.hf)}" oninput="edSet(this)" style="width:112px"></td>
+      <td style="min-width:190px"><select data-f="produtos.${i}.produto" onchange="edSet(this,true)">${optsProd(_ed.linha,p.produto)}</select></td>
+      <td><input data-f="produtos.${i}.hi" inputmode="decimal" value="${vIn(p.hi)}" oninput="edSet(this)" style="width:100px" class="${p._hiAuto&&p.hi!=null?'auto-in':''}">
+          ${p._hiAuto&&p.hi!=null?`<div class="hint">↳ ${anteriorTipo(i)>=0?'final do produto '+(anteriorTipo(i)+1):'final da última produção'}${l3?(p.elevador?' (elevador)':' (moinho)'):''}</div>`:''}</td>
+      <td><input data-f="produtos.${i}.hf" inputmode="decimal" value="${vIn(p.hf)}" oninput="edSet(this)" style="width:100px"></td>
       <td class="num big" id="ed-h-${i}" style="white-space:nowrap">—</td>
-      ${l3?`<td style="text-align:center"><input type="checkbox" ${p.elevador?'checked':''} onchange="_ed.dados.produtos[${i}].elevador=this.checked;edMudou()" title="Horas pelo horímetro do elevador de caneca (moinho parado)" style="width:auto"></td>`:''}
+      ${l3?`<td><span class="seg"><button class="${!p.elevador?'on':''}" onclick="edTipoH(${i},false)">Moinho</button><button class="${p.elevador?'on':''}" onclick="edTipoH(${i},true)" title="Horímetro do elevador de caneca (moinho parado)">Elevador</button></span></td>`:''}
       ${gr?`<td><input data-f="produtos.${i}.conchas" inputmode="numeric" value="${vIn(p.conchas)}" oninput="edSet(this)" style="width:90px" placeholder="conchas"><div class="hint" id="ed-kg-${i}" style="color:var(--ink3)">${num(p.conchas)!=null?fN(num(p.conchas)*KG_CONCHA)+' kg':''}</div></td>`
-          :`<td><input data-f="produtos.${i}.qtd" inputmode="numeric" value="${vIn(p.qtd)}" oninput="edSet(this)" style="width:110px"></td>`}
+          :`<td><input data-f="produtos.${i}.qtd" inputmode="numeric" value="${vIn(p.qtd)}" oninput="edSet(this)" style="width:84px"></td>`}
       <td><input data-f="produtos.${i}.perda" inputmode="numeric" value="${vIn(p.perda)}" oninput="edSet(this)" style="width:70px" title="Embalagem rasgada"></td>
       <td><button class="x" onclick="edRemProd(${i})" title="Tirar">×</button></td></tr>`;}).join('');
   const parRows=d.paradas.map((x,i)=>`<tr>
@@ -600,7 +610,7 @@ function edRender(){
       ${lt&&(lt.duvidas||[]).length?`<div class="msg warn">📷 A leitura ficou em dúvida em: ${(lt.duvidas||[]).map(esc).join(' · ')}</div>`:''}
       ${lt&&!(lt.duvidas||[]).length?`<div class="msg ok">📷 Ficha lida automaticamente — confira com a foto ao lado.</div>`:''}
       <div class="sec"><h4>Produção do turno</h4>
-        <div class="tw"><table class="et pr-t"><thead><tr><th></th><th>Produto</th><th>Horímetro inicial</th><th>Horímetro final</th><th style="text-align:right">Horas</th>${l3?'<th title="horas pelo elevador de caneca">Elev.</th>':''}${lv?'<th>Conchas</th>':'<th>Quantidade</th>'}<th>Rasgada</th><th></th></tr></thead>
+        <div class="tw"><table class="et pr-t"><thead><tr><th></th><th>Produto</th><th>Horímetro inicial</th><th>Horímetro final</th><th style="text-align:right">Horas</th>${l3?'<th>Horímetro do</th>':''}${lv?'<th>Conchas</th>':'<th>Quantidade</th>'}<th>Rasgada</th><th></th></tr></thead>
         <tbody>${prodRows}</tbody></table></div>
         <div style="margin-top:8px;display:flex;align-items:center;gap:10px"><button class="bt" onclick="edAddProd()">＋ Mais um produto</button><span style="font-size:12px;color:var(--ink3)">o horímetro inicial vem sozinho do final de cima</span></div>
       </div>
@@ -659,8 +669,8 @@ function edSet(el,full){
   o[k]=v;
   if(path[0]==='produtos'){ const i=+path[1], p=_ed.dados.produtos[i];
     if(k==='hi'){ p._hiAuto=false; el.classList.remove('auto-in'); if(ehElevador(_ed.linha,num(v))&&!p.elevador){ p.elevador=true; full=true; } }
-    if(k==='hf'){ const nx=_ed.dados.produtos[i+1];   // o inicial do próximo produto é o final deste
-      if(nx&&(nx.hi==null||nx._hiAuto)){ nx.hi=v; nx._hiAuto=true; const e=document.querySelector(`[data-f="produtos.${i+1}.hi"]`); if(e){ e.value=vIn(v); e.classList.add('auto-in'); } } }
+    if(k==='hf'){ const j=_ed.dados.produtos.findIndex((x,q)=>q>i&&!!x.elevador===!!p.elevador); const nx=j>=0?_ed.dados.produtos[j]:null;   // o inicial do próximo produto (mesmo horímetro) é o final deste
+      if(nx&&(nx.hi==null||nx._hiAuto)){ nx.hi=v; nx._hiAuto=true; const e=document.querySelector(`[data-f="produtos.${j}.hi"]`); if(e){ e.value=vIn(v); e.classList.add('auto-in'); } } }
     if(k==='produto') p.cap=null;
     if(k==='conchas'){ const c=document.getElementById('ed-kg-'+i); if(c) c.textContent=v!=null?fN(v*KG_CONCHA)+' kg':''; } }
   if(path[0]==='paradas'){ const x=_ed.dados.paradas[+path[1]];
@@ -680,7 +690,15 @@ function edEnc(el){ _ed.dados.encarregado=el.value||null; edMudou(true); }
 function edRemEq(j){ _ed.dados.equipe=(_ed.dados.equipe||[]).filter((x,k)=>k!==j); edMudou(true); }
 function edAddEq(el){ if(!el.value) return; _ed.dados.equipe=[...(_ed.dados.equipe||[]),el.value]; edMudou(true); }
 function edHE(el){ const t=el.value.trim(); let v=null; const m=/^(\d{1,2})[:h](\d{2})$/.exec(t); if(m) v=(+m[1])+(+m[2])/60; else if(t) v=num(t); _ed.dados.hora_extra=v; if(_ed.status!=='nao_rodou') _ed.status='rascunho'; agendarSalvar(); }
-function edAddProd(){ const ult=_ed.dados.produtos[_ed.dados.produtos.length-1]; _ed.dados.produtos.push({produto:'',hi:ult?num(ult.hf):hfAnterior(_ed.linha,_ed.turno),_hiAuto:true,hf:null,qtd:null}); edMudou(true); }
+function edAddProd(){ const ps=_ed.dados.produtos, ult=ps[ps.length-1], el=!!(ult&&ult.elevador);
+  ps.push({produto:'',elevador:el||undefined,hi:hiSugerido(ps.length,el),_hiAuto:true,hf:null,qtd:null}); edMudou(true); }
+/* último produto ANTES do i que usa o mesmo horímetro */
+function anteriorTipo(i){ const ps=_ed.dados.produtos, el=!!(ps[i]&&ps[i].elevador); for(let j=i-1;j>=0;j--) if(!!ps[j].elevador===el) return j; return -1; }
+function hiSugerido(i,el){ const ps=_ed.dados.produtos; for(let j=i-1;j>=0;j--) if(!!ps[j].elevador===!!el&&num(ps[j].hf)!=null) return num(ps[j].hf); return hfAnterior(_ed.linha,_ed.turno,el); }
+/* Linha 3: troca o horímetro do produto (moinho ↔ elevador de caneca) e refaz o H.I automático */
+function edTipoH(i,el){ const p=_ed.dados.produtos[i]; if(!!p.elevador===el) return; p.elevador=el||undefined;
+  if(p._hiAuto||p.hi==null){ p.hi=hiSugerido(i,el); p._hiAuto=true; }
+  edMudou(true); }
 function edRemProd(i){ _ed.dados.produtos.splice(i,1); edMudou(true); }
 function edAddPar(){ _ed.dados.paradas.push({h_ini:'',h_fim:'',motivo:'',obs:''}); edMudou(true); }
 function edRemPar(i){ _ed.dados.paradas.splice(i,1); edMudou(true); }
