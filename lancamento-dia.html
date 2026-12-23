@@ -444,20 +444,23 @@ function calcular(d,linha,turno){
   // rateio por produto
   const n=prods.length, mesmaUn=new Set(prods.map(p=>unTxt(p.produto))).size<=1;
   const lenhaM3=r2((num(d.lenha_bercos)||0)*BERCO_M3);
+  /* alimentação da linha no turno: "sem ensaque" = moinho rodando sem saco saindo → fora do sc/h e da meta (a disponibilidade não muda) */
+  const hseT=d.alim_modo==='sem'?Math.min(Math.max(num(d.alim_h)||0,0),trab):0;
   let accHd=0, accL=0;
   const porProd=prods.map((p,i)=>{
     const sh=trab>0?p.h/trab:(1/n);
     const hd=i===n-1?r2(base-accHd):r2(base*sh); accHd=r2(accHd+hd);
     const pesoL=mesmaUn?(prods.reduce((s,x)=>s+x.q,0)>0?p.q/prods.reduce((s,x)=>s+x.q,0):1/n):sh;
     const len=i===n-1?r2(lenhaM3-accL):r2(lenhaM3*pesoL); accL=r2(accL+len);
-    return {...p,hd,hp:r2(Math.max(hd-p.h,0)),lenha:len};
+    const hse=trab>0?r2(hseT*p.h/trab):0;   // horas alimentando sem ensaque: rateio pelas horas do produto
+    return {...p,hd,hp:r2(Math.max(hd-p.h,0)),lenha:len,hse};
   });
   // paradas de cada OP: todas as paradas do turno, na proporção do H.P do produto
   const todas=[...pf.map(x=>({...x,min:Math.round((x.min||0)*fator)})),...(auto?[auto]:[])].filter(x=>x.min>0);
   porProd.forEach(p=>{ const sh=parado>0?p.hp/parado:0;
     p.paradas=todas.map(x=>({...x,min:Math.round(x.min*sh)})).filter(x=>x.min>0); });
   const disp=baseTurno>0?trab/baseTurno:0;
-  return {prods:porProd,trab,base,baseTurno,parado,pfMin,parMin,falta,auto,fator,disp,lenhaM3,erros,avisos,ant};
+  return {prods:porProd,trab,base,baseTurno,parado,pfMin,parMin,falta,auto,fator,disp,lenhaM3,erros,avisos,ant,hseT};
 }
 function capDe(p){ const c=num(p.cap); if(c) return c;
   // o mesmo "por pallet" da última OP desse produto (Liga 10 kg tem 140/180/200)
@@ -536,6 +539,7 @@ function dadosDasOPs(linha,turno){
       d.paradas.push({h_ini:p.h_ini||'',h_fim:p.h_fim||'',motivo:p.motivo,obs:p.obs_parada_item||''}); }); });
   if(lenha) d.lenha_bercos=r2(lenha/BERCO_M3);
   if(turnoK(turno)!=='madrugada'&&hd>baseDe(turnoK(turno))+0.5) d.desligou_refeicao=false;
+  { const hse=ops.reduce((x,o)=>x+(parseFloat(o.h_sem_ensaque)||0),0); if(hse>0){ d.alim_modo='sem'; d.alim_h=r2(hse); } }
   return d;
 }
 function abrirEditor(linha,turno){
@@ -633,7 +637,7 @@ function edResumo(){
   const c=calcular(_ed.dados,_ed.linha,_ed.turno), lv=linhaLV(_ed.linha), k=turnoK(_ed.turno);
   c.prods.forEach((p,i)=>{ const e=document.getElementById('ed-h-'+i); if(e) e.textContent=p.hi!=null&&p.hf!=null&&p.hf>=p.hi?fH(p.h):'—'; });
   const conta=document.getElementById('ed-conta');
-  if(lv){ conta.innerHTML=`<div class="lab2">Conta do turno</div><div class="kv"><span>Longa Vida</span><b>vale o horímetro</b></div><div class="kv"><span>Máquina rodando</span><b style="color:var(--ok)">${fH(c.trab)}</b></div><div class="kv"><span>Lenha</span><b>${fN(c.lenhaM3,1)} m³</b></div>`; }
+  if(lv){ conta.innerHTML=`<div class="lab2">Conta do turno</div><div class="kv"><span>Longa Vida</span><b>vale o horímetro</b></div><div class="kv"><span>Máquina rodando</span><b style="color:var(--ok)">${fH(c.trab)}</b></div><div class="kv"><span>Lenha</span><b>${fN(c.lenhaM3,1)} m³</b></div>${alimHTML(c)}`; }
   else {
     const tot=Math.max(c.base,0.01), pT=Math.min(100,c.trab/tot*100), pP=Math.min(100-pT,c.pfMin/60/tot*100), pF=Math.max(0,100-pT-pP);
     const f=c.falta;
@@ -654,7 +658,7 @@ function edResumo(){
       <div class="kv"><span>Paradas lançadas</span><b>${fH(c.pfMin/60)}</b></div>
       <div class="meter"><i style="width:${pT}%;background:var(--ok)">${pT>=18?'trabalhado '+fN(pT)+'%':''}</i><i style="width:${pP}%;background:#64748b">${pP>=14?'paradas':''}</i><i style="width:${pF}%;background:#f59e0b"></i></div>
       ${caixa}
-      <div class="kv" style="border:none;margin-top:6px"><span>Disponibilidade</span><b style="color:${c.disp>=0.85?'var(--ok)':'var(--bad)'}">${fN(c.disp*100)}%</b></div>`;
+      ${alimHTML(c)}<div class="kv" style="border:none;margin-top:6px"><span>Disponibilidade</span><b style="color:${c.disp>=0.85?'var(--ok)':'var(--bad)'}">${fN(c.disp*100)}%</b></div>`;
   }
   const er=c.erros.filter(x=>!/^Faltam |^As paradas passam/.test(x));
   document.getElementById('ed-msgs').innerHTML=er.map(x=>`<div class="msg bad">✖ ${esc(x)}</div>`).join('')+c.avisos.map(x=>`<div class="msg warn">⚠ ${esc(x)}</div>`).join('');
@@ -680,6 +684,14 @@ function edSet(el,full){
 }
 function edMudou(full){ if(_ed.status!=='nao_rodou') _ed.status='rascunho'; _ed.sistema=false; full?edRender():edResumo(); agendarSalvar(); }
 function edRef(v){ _ed.dados.desligou_refeicao=v; edMudou(true); }
+/* alimentação da linha no turno: com ensaque (conta normal) ou SEM ensaque (fora do sc/h e da meta) */
+function alimHTML(c){ const d=_ed.dados, sem=d.alim_modo==='sem';
+  const q=c.prods.reduce((s,p)=>s+(ehGranel(p.produto)?0:p.q),0), he=Math.max(c.trab-(c.hseT||0),0);
+  return `<div class="kv" style="flex-wrap:wrap"><span>Alimentação</span><span class="seg"><button class="${!sem?'on':''}" onclick="edAlim('com')">com ensaque</button><button class="${sem?'on':''}" onclick="edAlim('sem')">SEM ensaque</button></span></div>
+    ${sem?`<div class="kv"><span>Horas alimentando sem ensaque</span><input value="${d.alim_h!=null?vIn(d.alim_h):''}" placeholder="0" inputmode="decimal" oninput="edAlimH(this)" onblur="edResumo()" style="width:80px;border:1px solid #cbd5e1;border-radius:8px;padding:5px 8px;font:700 14px inherit;text-align:right"></div>`:''}
+    ${q>0&&he>0?`<div class="kv"><span>Média sc/h${c.hseT?` <small style="color:var(--ink3)">(sem ${fH(c.hseT)} de alimentação)</small>`:''}</span><b>${fN(q/he,1)}</b></div>`:''}`; }
+function edAlim(m){ _ed.dados.alim_modo=m; if(m==='com') _ed.dados.alim_h=null; edMudou(true); }
+function edAlimH(el){ const t=el.value.trim(); const m=/^(\d{1,2})[:h](\d{2})$/.exec(t); _ed.dados.alim_h=m?(+m[1])+(+m[2])/60:(t?num(t):null); if(_ed.status!=='nao_rodou') _ed.status='rascunho'; agendarSalvar(); }
 /* hora digitada só com números: 1010 → 10:10 · 730 → 7:30 (no sair do campo vira 07:30) */
 function fmtHora(el,fim){ let d=String(el.value||'').replace(/\D/g,'').slice(0,4); if(!d){ el.value=''; return; }
   if(d.length>=3) el.value=d.slice(0,d.length-2)+':'+d.slice(-2); else el.value=d;
@@ -985,7 +997,7 @@ function opParaRow(r,p,c,existente){
   const gr=ehGranel(p.produto), q=Math.round(p.q);
   const pallets=gr?[]:palletsDe(q,capDe(p));
   const meta=(()=>{ const l=_linhas.find(x=>x.nome===r.linha); const cat=(l&&l.produtos||[]).find(x=>N(x.nome)===N(lp)); const ch=parseFloat(cat&&cat.capHora)||0;
-    return gr?ch*1000*p.hd:ch*p.hd; })();
+    const hm=Math.max(p.hd-(p.hse||0),0); return gr?ch*1000*hm:ch*hm; })();
   const it={produto:p.produto,linha_produto:lp,hi:p.hi,hf:p.hf,ht:p.h,ht_horimetro:p.h,ht_parada_trabalhada:0,hd:p.hd,
     total_sacos:q,sacos_pallets:pallets.reduce((s,x)=>s+x.total,0),sobra_sacos:0,sobra_em_pallet:true,pallets,perda_embalagem:num(p.perda)||0,
     lote:(existente&&(existente.produtos_op||[])[0]?.lote)||lv.lote,validade:(existente&&(existente.produtos_op||[])[0]?.validade)||lv.validade};
@@ -995,7 +1007,7 @@ function opParaRow(r,p,c,existente){
   const paradas=(p.paradas||[]).map(x=>({motivo:x.motivo,h_ini:x.h_ini||null,h_fim:x.h_fim||null,duracao_min:x.min,duracao_h:r2(x.min/60),duracao_horim:r2(x.min/60),
     pct_turno:turnoMin?r2(x.min/turnoMin*100):0,conta_trabalhada:false,obs_parada_item:x.obs||(x.auto?'calculado pelo horímetro':null)}));
   return {data:r.data,dia_semana:DIAS[new Date(r.data+'T12:00').getDay()],linha:r.linha,turno:r.turno,encarregado:d.encarregado||null,
-    equipe:d.equipe||[],produto:p.produto,ht:p.h,hp:p.hp,total_sacos:q,eficiencia:meta>0?Math.round(q/meta*100):0,
+    equipe:d.equipe||[],produto:p.produto,ht:p.h,hp:p.hp,h_sem_ensaque:p.hse||0,total_sacos:q,eficiencia:meta>0?Math.round(q/meta*100):0,
     produtos_op:[it],paradas_op:paradas,consumo_lenha:p.lenha||null,lote_mp:d.lote_mp||existente?.lote_mp||null,atualizado_em:new Date().toISOString()};
 }
 /* turnos que vão para o sistema no Fechar o dia */

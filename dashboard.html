@@ -1347,13 +1347,13 @@ async function init(opts){
 
   const safe=async q=>{try{const r=await q;if(r&&r.error){console.warn('dash:',r.error.message);return[];}return (r&&r.data)||[];}catch(e){return[];}};
   const conta=async q=>{try{const r=await q;return (r&&typeof r.count==='number')?r.count:0;}catch(e){return 0;}};
-  const COLS_OP='id,data,linha,turno,encarregado,equipe,total_sacos,ht,hp,eficiencia,consumo_lenha,status,paradas_op,efic_disp,efic_prod,produtos_op,produto,op_numero,dia_semana';
+  const COLS_OP='id,data,linha,turno,encarregado,equipe,total_sacos,ht,hp,eficiencia,consumo_lenha,status,paradas_op,efic_disp,efic_prod,produtos_op,produto,op_numero,dia_semana,h_sem_ensaque';
 
   let pAll=[],pPrev=[],lns=[],port=[],epiV=[],almx=[],manut=[],pals=[],planos=[],labAn=[],planoCusto=[],palsPrev=[],afLab=[],carr=[],estTot=0,estLib=0,prods=[],funcs=[];
   try{
     [pAll,pPrev,lns,port,epiV,almx,manut,pals,planos,labAn,planoCusto,palsPrev,afLab,carr,estTot,estLib,prods,funcs]=await Promise.all([
       safe(selectTodos(_supabase.from('producao').select(COLS_OP).gte('data',iniQ).lte('data',ref))),
-      safe(selectTodos(_supabase.from('producao').select('data,linha,total_sacos,consumo_lenha,eficiencia,ht,hp,paradas_op,produtos_op,produto').gte('data',pIni).lte('data',pFim))),
+      safe(selectTodos(_supabase.from('producao').select('data,linha,total_sacos,consumo_lenha,eficiencia,ht,hp,paradas_op,produtos_op,produto,h_sem_ensaque').gte('data',pIni).lte('data',pFim))),
       safe(_supabase.from('linhas_producao').select('*').eq('status','ativo').order('nome')),
       safe(_supabase.from('portaria').select('status').in('status',['sem_ordem','aguardando','carregando'])),
       safe(_supabase.from('epi_entregas').select('id,funcionario_id,epi_id,data_entrega,data_prevista_troca,devolvido_em,created_at')),
@@ -1748,7 +1748,7 @@ function calcOEELinha(ln, lista, pals, plans, prods){
       sacosR+=Regras.qtdNaUnidadeDoProduto(p.total_sacos,un);
       const cap=Regras.capacidadeHora([p.linha_produto,p.produto],fontesCap);
       if(!cap){ if((parseFloat(p.total_sacos)||0)>0)semCap.push(p.linha_produto||p.produto||'?'); return; }
-      sacosM+=Regras.metaSacos(cap.capHora,htP);
+      sacosM+=Regras.metaSacos(cap.capHora,Math.max(htP-Regras.semEnsaqueDoItem(l,htP),0));   // hora alimentando sem ensaque fora da meta
     });
   });
 
@@ -2089,15 +2089,15 @@ function detHoras(esc){
   const cor=v=>v==null?'var(--ink-4)':v>=85?'var(--ok)':v>=70?'var(--warn)':'var(--bad)';
   const fPct=v=>v==null?'—':`<b style="color:${cor(v)};">${_n(v,1)}%</b>`;
   const linhaDe=(rotulo,grupo)=>{
-    const ht=_somar(grupo,l=>l.ht), hp=_somar(grupo,l=>l.hp), sc=_somar(grupo,l=>l.total_sacos), t=_somaItens(grupo.flatMap(_itensDet)).kg/1000;
-    return [rotulo, _n(ht,1)+'h', _n(hp,1)+'h', fPct(pct(ht,hp)), _n(sc), ht>0?_n(sc/ht,1):'', ht>0?_n(t/ht,2):''];
+    const ht=_somar(grupo,l=>l.ht), hp=_somar(grupo,l=>l.hp), sc=_somar(grupo,l=>l.total_sacos), t=_somaItens(grupo.flatMap(_itensDet)).kg/1000, he=_somar(grupo,l=>Regras.htEnsaque(l));
+    return [rotulo, _n(ht,1)+'h', _n(hp,1)+'h', fPct(pct(ht,hp)), _n(sc), he>0?_n(sc/he,1):'', he>0?_n(t/he,2):''];
   };
-  const tHT=_somar(ops,l=>l.ht), tHP=_somar(ops,l=>l.hp), tSc=_somar(ops,l=>l.total_sacos);
+  const tHT=_somar(ops,l=>l.ht), tHP=_somar(ops,l=>l.hp), tSc=_somar(ops,l=>l.total_sacos), tHE=_somar(ops,l=>Regras.htEnsaque(l));
   let html=_boxes([
     [_n(tHT,1)+'h','H. Trabalhadas'],
     [_n(tHP,1)+'h','H. Paradas','var(--bad-line)'],
     [pct(tHT,tHP)==null?'—':_n(pct(tHT,tHP),1)+'%','H. Produtivas',cor(pct(tHT,tHP))],
-    [tHT>0?_n(tSc/tHT,1):'—','Média sc/h'],
+    [tHE>0?_n(tSc/tHE,1):'—','Média sc/h'],
   ]);
   const gl=_agrupar(ops,l=>l.linha);
   const cab=[['Linha'],['H.T',1],['H.P',1],['% produtivo',1],['Unid.',1],['un/h',1],['t/h',1]];

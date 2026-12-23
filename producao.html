@@ -386,6 +386,13 @@ body.pz-on #toast-container{top:10px;bottom:auto;left:10px;right:10px;z-index:14
             <div><div style="font-size:22px;font-weight:800;color:#C9FF64;" id="l-tot-media">—</div><div style="font-size:10px;color:#7aa3c0;">Média sc/h</div></div>
           </div>
         </div>
+        <!-- ALIMENTAÇÃO (dez/2026): hora alimentando sem ensaque não entra no sc/h nem na meta -->
+        <div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;">
+          <b style="color:var(--primary);">🌾 Alimentação da linha neste turno:</b>
+          <select id="l-alim-modo" onchange="calcTotaisOP()" style="border:1px solid #cbd5e1;border-radius:6px;padding:4px 6px;font-size:12px;"><option value="com">com ensaque (conta normal)</option><option value="sem">SEM ensaque (não conta no sc/h)</option></select>
+          <input id="l-alim-h" type="number" step="0.01" min="0" placeholder="horas" oninput="calcTotaisOP()" style="width:80px;border:1px solid #cbd5e1;border-radius:6px;padding:4px 6px;font-size:12px;">
+          <span style="color:#64748b;">h — só desconta do sc/h e da meta quando for <b>sem ensaque</b>.</span>
+        </div>
       </div>
 
       <!-- EFICIÊNCIA -->
@@ -1444,6 +1451,8 @@ function calcProdOP(div){
   calcTotaisOP();
 }
 
+/* horas alimentando SEM ensaque do turno (0 se "com ensaque") */
+function horasSemEnsaque(){ const m=document.getElementById('l-alim-modo')?.value, h=parseFloat(document.getElementById('l-alim-h')?.value)||0; return m==='sem'&&h>0?h:0; }
 function calcTotaisOP(){
   let totSc=0,totHT=0,unMassa=false;
   document.querySelectorAll('#l-produtos-op > [id^="op-"]').forEach(div=>{
@@ -1461,7 +1470,8 @@ function calcTotaisOP(){
   const tsc=document.getElementById('l-tot-sacos');if(tsc)tsc.textContent=fmtQtd(totSc,unMassa);
   const tht=document.getElementById('l-tot-ht');
   if(tht)tht.innerHTML=totHT.toFixed(2)+'h'+(htParada>0?'<div style="font-size:10px;font-weight:600;opacity:.8;">inclui '+htParada.toFixed(2)+'h de parada trabalhada</div>':'');
-  const tmd=document.getElementById('l-tot-media');if(tmd)tmd.textContent=totHT>0&&totSc>0?(totSc/totHT).toFixed(1)+(unMassa?' t/h':' sc/h'):'—';
+  const hse=Math.min(horasSemEnsaque(),totHT), htEns=totHT-hse;
+  const tmd=document.getElementById('l-tot-media');if(tmd)tmd.innerHTML=htEns>0&&totSc>0?(totSc/htEns).toFixed(1)+(unMassa?' t/h':' sc/h')+(hse>0?'<div style="font-size:10px;font-weight:600;opacity:.8;">sem '+hse.toFixed(2)+'h de alimentação</div>':''):'—';
   calcEficienciaOP();
   verificarStatusOP();
   atualizarResumoParadas();
@@ -1542,7 +1552,8 @@ function calcEficienciaOP(){
     }
     // Meta usa as HORAS DISPONÍVEIS planejadas (fixas), rateadas por produto pelo tempo
     // gasto em cada um — não as horas trabalhadas (senão a meta corre atrás do realizado).
-    const horasMeta=(metaEficH>0&&totHT>0)?metaEficH*(htProduto/totHT):htProduto;
+    const _hse=Math.min(horasSemEnsaque(),totHT);   // horas alimentando sem ensaque saem da meta (rateio pelas horas do produto)
+    const horasMeta=Math.max(((metaEficH>0&&totHT>0)?metaEficH*(htProduto/totHT):htProduto)-(totHT>0?_hse*htProduto/totHT:0),0);
     const metaDoProduto=Regras.metaSacos(capHora,horasMeta);   // capHora × horas disponíveis (js/regras.js)
     metaSacos+=metaDoProduto;
     // Mostra a chave que casou: é assim que se confere se pegou a média certa.
@@ -1837,6 +1848,7 @@ function openModalLanc(linhaPre){
   const box=document.getElementById('l-parada-total-box');
   if(box)box.innerHTML='<div style="text-align:center;color:rgba(255,255,255,.7);font-size:12px;padding:4px 0;">⚠️ Selecione a linha e preencha os horímetros para ver o total de parada</div>';
   ['l-lenha','l-lote-mp','l-lote-ad','l-obs-parada','l-obs'].forEach(id=>{const el=document.getElementById(id);if(el)el.value='';});
+  { const m=document.getElementById('l-alim-modo'), h=document.getElementById('l-alim-h'); if(m) m.value='com'; if(h) h.value=''; }
   lPopularSelects();
   document.getElementById('l-disp-meta').textContent='—';
   document.getElementById('l-disp-meta').style.background='#e0f2fe';
@@ -1871,6 +1883,7 @@ function editLanc(id){
     document.getElementById('l-lenha').value=l.consumo_lenha||'';
     document.getElementById('l-lote-mp').value=l.lote_mp||'';
     document.getElementById('l-lote-ad').value=l.lote_aditivo||'';
+    { const hse=parseFloat(l.h_sem_ensaque)||0; const m=document.getElementById('l-alim-modo'), h=document.getElementById('l-alim-h'); if(m) m.value=hse>0?'sem':'com'; if(h) h.value=hse>0?hse:''; }
     document.getElementById('l-obs-parada').value=l.obs_parada||'';
     document.getElementById('l-obs').value=l.obs||'';
     _opLoteAtual=(l.produtos_op&&l.produtos_op[0]?.lote)||'';
@@ -1930,11 +1943,12 @@ async function salvarLanc(){
   totHP=paradas.reduce((s,p)=>s+(p.duracao_h||0),0);
   const ln=_linhas.find(l=>l.nome===linha);const lp=ln?.produtos?.find(p=>p.nome===priProd);
   const hd=totHT;const horasDisp=getHorasDispDia();   // H.P fica fora de H.T (horímetro parado)
-  const meta=Regras.metaSacos(lp?.capHora,horasDisp>0?horasDisp:hd);const efic=Math.round(Regras.eficienciaProducao(totSacos,meta));   // meta=capHora×horas disponíveis planejadas; efic=sacos/meta×100 (js/regras.js)
+  const hSemEns=Math.min(horasSemEnsaque(),hd);
+  const meta=Regras.metaSacos(lp?.capHora,Math.max((horasDisp>0?horasDisp:hd)-hSemEns,0));const efic=Math.round(Regras.eficienciaProducao(totSacos,meta));   // meta=capHora×horas disponíveis planejadas; efic=sacos/meta×100 (js/regras.js)
   // Capturar textos de eficiência calculados
   const eficDispTxt=document.getElementById('l-efic-disp')?.textContent?.trim()||'—';
   const eficProdTxt=document.getElementById('l-efic-prod')?.textContent?.trim()||'—';
-  const dados={data,dia_semana:document.getElementById('l-dia').value,linha,turno,op_numero:_opNumAtual||null,encarregado:document.getElementById('l-enc').value||null,equipe,produto:priProd,ht:parseFloat(totHT.toFixed(2))||0,hp:parseFloat(totHP.toFixed(2))||0,total_sacos:totSacos,eficiencia:efic,efic_disp:eficDispTxt,efic_prod:eficProdTxt,produtos_op:produtosOP,paradas_op:paradas,obs_parada:document.getElementById('l-obs-parada').value||null,consumo_lenha:parseFloat(document.getElementById('l-lenha').value)||null,lote_mp:document.getElementById('l-lote-mp').value||null,lote_aditivo:document.getElementById('l-lote-ad').value||null,obs:document.getElementById('l-obs').value||null,status:totSacos===0?'parada':'em_analise',atualizado_em:new Date().toISOString()};
+  const dados={data,dia_semana:document.getElementById('l-dia').value,linha,turno,op_numero:_opNumAtual||null,encarregado:document.getElementById('l-enc').value||null,equipe,produto:priProd,ht:parseFloat(totHT.toFixed(2))||0,hp:parseFloat(totHP.toFixed(2))||0,total_sacos:totSacos,eficiencia:efic,efic_disp:eficDispTxt,efic_prod:eficProdTxt,produtos_op:produtosOP,paradas_op:paradas,obs_parada:document.getElementById('l-obs-parada').value||null,consumo_lenha:parseFloat(document.getElementById('l-lenha').value)||null,lote_mp:document.getElementById('l-lote-mp').value||null,lote_aditivo:document.getElementById('l-lote-ad').value||null,obs:document.getElementById('l-obs').value||null,status:totSacos===0?'parada':'em_analise',h_sem_ensaque:Math.round(hSemEns*100)/100,atualizado_em:new Date().toISOString()};
   // BPF · POP-15/18: produto com rótulo sem aprovação do RT e aferição de peso fora da tolerância
   try{
     const prodsOP=[...new Set((dados.produtos_op||[]).map(x=>x&&x.produto).concat([dados.produto]).filter(Boolean))];
@@ -2443,7 +2457,7 @@ function rlM(){
     if(!mp[e])mp[e]={enc:e,turnos:0,ht:0,hp:0,sacos:0,ton:0,un:0,htSc:0,hpSc:0,linhas:{}};
     const u=unidadeDoLanc(l), q=qtdDoLanc(l);
     mp[e].turnos++;mp[e].ht+=l.ht||0;mp[e].hp+=l.hp||0;
-    if(u.massa) mp[e].ton+=q; else if(u.sig==='un') mp[e].un+=q; else { mp[e].sacos+=q; mp[e].htSc+=l.ht||0; mp[e].hpSc+=l.hp||0; }
+    if(u.massa) mp[e].ton+=q; else if(u.sig==='un') mp[e].un+=q; else { mp[e].sacos+=q; mp[e].htSc+=Regras.htEnsaque(l); mp[e].hpSc+=l.hp||0; }
     if(!mp[e].linhas[l.linha])mp[e].linhas[l.linha]={sc:0,t:0,un:0};
     if(u.massa) mp[e].linhas[l.linha].t+=q; else if(u.sig==='un') mp[e].linhas[l.linha].un+=q; else mp[e].linhas[l.linha].sc+=q;
   });
@@ -2798,7 +2812,7 @@ async function renderIndicadores(){
       <td>${l.turno}</td><td style="font-size:12px;">${l.encarregado||'—'}</td>
       <td style="white-space:nowrap;"><strong>${fmtQtd(sc,uSc.massa)}</strong></td>
       <td>${ht.toFixed(2)}h</td>
-      <td style="font-size:11px;">${ht>0?(sc/ht).toFixed(1):'—'}</td>
+      <td style="font-size:11px;">${Regras.htEnsaque(l)>0?(sc/Regras.htEnsaque(l)).toFixed(1):'—'}${(+l.h_sem_ensaque||0)>0?`<div style="font-size:10px;color:#64748b;" title="horas alimentando sem ensaque — fora do sc/h">−${(+l.h_sem_ensaque).toFixed(2)}h alim.</div>`:''}</td>
       <td style="font-size:11px;">${l.efic_disp||'—'}</td>
       <td style="font-size:11px;">${l.efic_prod||'—'}</td>
       <td style="font-size:11px;">${palInfo}</td>
@@ -3916,7 +3930,7 @@ function metaVisual(){
   const mp={};
   lista.forEach(l=>{ const e=l.encarregado||'Não informado'; const r=mp[e]||(mp[e]={enc:e,turnos:0,ht:0,hp:0,sc:0,un:0,t:0,htSc:0});
     r.turnos++; r.ht+=l.ht||0; r.hp+=l.hp||0; const u=unidadeDoLanc(l), q=qtdDoLanc(l);
-    if(u.massa) r.t+=q; else if(u.sig==='un') r.un+=q; else { r.sc+=q; r.htSc+=l.ht||0; /* mesma conta da tabela: sacos ÷ H.T do ensacado */ } });
+    if(u.massa) r.t+=q; else if(u.sig==='un') r.un+=q; else { r.sc+=q; r.htSc+=Regras.htEnsaque(l); /* mesma conta da tabela: sacos ÷ horas de ensaque */ } });
   const rank=Object.values(mp).sort((a,b)=>b.sc-a.sc);
   if(!rank.length){ rg.style.display='block'; rg.innerHTML='<div class="vx-card" style="color:#94a3b8;">Sem lançamentos no mês.</div>'; return; }
   const tot=rank.reduce((a,r)=>({sc:a.sc+r.sc,h:a.h+r.htSc,ht:a.ht+r.ht,hp:a.hp+r.hp}),{sc:0,h:0,ht:0,hp:0});
