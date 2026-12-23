@@ -109,6 +109,21 @@
     return (Number(capHora) || 0) * (Number(horas) || 0);
   };
 
+  // (dez/2026) Horas de ENSAQUE da OP = H.T − horas alimentando SEM ensaque (producao.h_sem_ensaque).
+  // É o denominador do sc/h e a base da meta: hora em que a linha só alimentou (moinho rodando, nenhum
+  // saco saindo) não pode puxar a média para baixo. A disponibilidade continua com o H.T inteiro.
+  Regras.htEnsaque = function (op) {
+    var ht = Number(op && op.ht) || 0, se = Number(op && op.h_sem_ensaque) || 0;
+    return Math.max(ht - se, 0);
+  };
+  // Parte das horas sem ensaque que cabe a um produto da OP (rateio pelas horas do produto).
+  Regras.semEnsaqueDoItem = function (op, htItem) {
+    var se = Number(op && op.h_sem_ensaque) || 0; if (se <= 0) return 0;
+    var itens = (op && Array.isArray(op.produtos_op) && op.produtos_op.length) ? op.produtos_op : null;
+    var tot = itens ? itens.reduce(function (s, p) { return s + (parseFloat(p.ht_horimetro != null ? p.ht_horimetro : p.ht) || 0); }, 0) : (Number(op.ht) || 0);
+    return tot > 0 ? se * (Number(htItem) || 0) / tot : 0;
+  };
+
   // Eficiência de produção (%) = sacos realizados ÷ meta × 100. 0 se meta ≤ 0.
   // Devolve o número cru (sem arredondar) — quem chama formata/arredonda.
   Regras.eficienciaProducao = function (sacosReal, metaSacos) {
