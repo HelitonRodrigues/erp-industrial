@@ -215,7 +215,7 @@
   </section>
 
   <section class="tab" id="tab-pa">
-    <div class="ld-como">🏭 <b>Estoque acabado.</b> A conta já vem pronta com a produção que você lançou: <b>ontem + produzido − em análise − reprovado − carregado − diferença = estoque atual</b>. Confira no galpão. Bateu? Não mexa. Não bateu? Escreva a <b>diferença</b>: <b>+ faltou</b> (desconta do estoque) ou <b>− sobrou</b> (soma) — o estoque atual muda sozinho. Saiu produto que <b>não deu baixa pelo sistema</b>? Escreva no campo <b>+ fora</b> do carregado.</div>
+    <div class="ld-como">🏭 <b>Estoque acabado.</b> A conta já vem pronta com a produção que você lançou: <b>ontem + produzido − em análise − reprovado − carregado ± diferença = estoque atual</b>. Confira no galpão. Bateu? Não mexa. Não bateu? Escreva a <b>diferença</b>: <b>+9</b> soma 9 no estoque (sobrou), <b>−9</b> desconta 9 (faltou) — o estoque atual muda sozinho. Saiu produto que <b>não deu baixa pelo sistema</b>? Escreva no campo <b>+ fora</b> do carregado.</div>
     <div class="bar"><span id="pa-info"></span><div class="ld-sp"></div><button class="bt sm" onclick="carregarPA()">↻ Atualizar</button></div>
     <div class="lcard" style="overflow:auto"><table class="gt cores" id="pa-tab"></table></div>
     <div class="ld-foot"><button class="bt" onclick="irPasso('prod')">◀ Produção</button><span class="salvo">💾 só vai para o sistema no Fechar o dia</span><div class="ld-sp"></div><button class="bt ok" onclick="irPasso('ins')">Próximo: Insumos ▶</button></div>
@@ -247,7 +247,7 @@
   </section>
 
   <section class="tab" id="tab-fel">
-    <div class="ld-como">🏪 <b>Felisbina</b> — mesmas abas da planilha. Digite a <b>produção</b> (ou a <b>entrada</b>), a <b>perda</b>/<b>doação</b> dos insumos e, se o estoque não bater, a <b>diferença</b> (+ faltou, − sobrou). O <b>carregado</b> já vem das cargas do dia e o <b>consumo</b> dos insumos sai sozinho da produção.</div>
+    <div class="ld-como">🏪 <b>Felisbina</b> — mesmas abas da planilha. Digite a <b>produção</b> (ou a <b>entrada</b>), a <b>perda</b>/<b>doação</b> dos insumos e, se o estoque não bater, a <b>diferença</b> (+ soma, − desconta). O <b>carregado</b> já vem das cargas do dia e o <b>consumo</b> dos insumos sai sozinho da produção.</div>
     <div class="pick" id="fel-grupos"></div>
     <div class="bar"><span id="fel-info"></span></div>
     <div class="lcard" style="overflow:auto"><table class="gt cores" id="fel-tab"></table></div>
@@ -1125,8 +1125,8 @@ async function todosReg(build){ const out=[]; for(let i=0;;i+=1000){ const {data
 /* ═══════════════════════ 2. ESTOQUE ACABADO ═══════════════════════
    Mesma conta do Fechamento Diário (fechamento.html), na ordem da planilha, já com a produção do passo 1
    (rascunho) no lugar das OPs que ela vai substituir:
-   ontem + produzido − em análise − reprovado − carregado − diferença = estoque atual.
-   O lançador só escreve a DIFERENÇA (+ faltou, − sobrou); o estoque atual muda sozinho. */
+   ontem + produzido − em análise − reprovado − carregado ± diferença = estoque atual.
+   O lançador só escreve a DIFERENÇA (+ soma, − desconta); o estoque atual muda sozinho. */
 const PA_FAB=[
   {g:'10KG',quar:true,itens:[
     ['LIGA CONCENTRADO 10KG','Liga Concentrado 10kg'],['SIKAL CONCENTRADO 10KG','Sikal Concentrado 10kg'],
@@ -1210,12 +1210,14 @@ async function carregarPA(silencioso){
   let cx=_pa?_pa.cx:JSON.parse(JSON.stringify(rascunhoDe('produto').cx||{}));
   Object.values(P).forEach(o=>{ if(cx[o.k]==null&&Math.abs(o.carxD)>1e-9) cx[o.k]=String(o.carxD).replace('.',','); });
   Object.values(P).forEach(o=>{ if(an[o.k]==null&&o.analLanc!=null&&Math.abs(o.analLanc-o.analAuto)>1e-9) an[o.k]=String(o.analLanc).replace('.',','); });
-  Object.values(P).forEach(o=>{ if(val[o.k]==null&&Math.abs(o.difD)>1e-9) val[o.k]=String(o.difD).replace('.',','); });
+  Object.values(P).forEach(o=>{ if(val[o.k]==null&&Math.abs(o.difD)>1e-9) val[o.k]=(o.difD<0?'+':'')+String(-o.difD).replace('.',','); });
   _pa={P,ordem,val,an,cx};
   if(!silencioso) renderPA();
 }
 const paLista=()=>_pa?_pa.ordem.map(k=>_pa.P[k]).filter(o=>!o.fora||Math.abs(o.ontem)>0.001||o.prodD||o.carrD||o.carxD||o.difD||o.anal||o.repD):[];
-function paDifV(o){ const v=_pa.val[o.k]; if(v==null||v==='') return 0; const n=num(v); return n==null?NaN:n; }
+/* (23/12) digita-se o ajuste do estoque: +9 = soma 9 (sobrou), −9 = desconta 9 (faltou).
+   No banco a diferença continua no sentido "faltou" (pa_ajustes.diferenca positivo desconta — fechamento.html), por isso o sinal invertido. */
+function paDifV(o){ const v=_pa.val[o.k]; if(v==null||v==='') return 0; const n=num(v); return n==null?NaN:-n; }
 /* em análise: o lançador pode ajustar (o laboratório demora a aprovar no sistema) — vazio = o que as OPs do dia dão */
 function paAnal(o){ if(!o.quar) return 0; const v=_pa.an&&_pa.an[o.k]; if(v==null||v==='') return o.analAuto||0; const n=num(v); return n==null?NaN:n; }
 function paCx(o){ const v=_pa.cx&&_pa.cx[o.k]; if(v==null||v==='') return 0; const n=num(v); return n==null?NaN:n; }
@@ -1224,7 +1226,7 @@ function avisoCF(){ if(!_cfora.length) return '';
   return `<div style="border:1.5px solid #f59e0b;background:#fffbeb;border-radius:12px;padding:10px 12px;margin-bottom:10px;font-size:13px;color:#78350f;">🚧 <b>Carga fora da fábrica</b> — já descontada do estoque, ainda não voltou:${_cfora.map(c=>`<div style="margin-top:4px;"><b>${esc(c.placa)}</b> · ordem ${esc(c.ordem_numero)} · ${(c.produtos||[]).map(p=>esc(p.produto)+' '+fQ(Number(p.sacos)||0)).join(' + ')} · ${esc(c.motivo)}</div>`).join('')}</div>`; }
 function renderPA(){
   const lista=paLista(); let g0=null;
-  let h=`<thead><tr><th>Produto</th><th class="c-ont">Ontem</th><th class="c-prod">+ Produzido</th><th class="c-ana">− Em análise</th><th class="c-rep">− Reprovado</th><th class="c-car">− Carregado</th><th class="c-dif">− Diferença<br><small>+ faltou · − sobrou</small></th><th class="c-at">= Estoque atual</th></tr></thead><tbody>`;
+  let h=`<thead><tr><th>Produto</th><th class="c-ont">Ontem</th><th class="c-prod">+ Produzido</th><th class="c-ana">− Em análise</th><th class="c-rep">− Reprovado</th><th class="c-car">− Carregado</th><th class="c-dif">± Diferença<br><small>+ soma · − desconta</small></th><th class="c-at">= Estoque atual</th></tr></thead><tbody>`;
   const grupoDe=o=>{ const g=PA_FAB.find(g=>g.itens.some(i=>N(i[1])===o.k)); return g?g.g:'OUTROS'; };
   lista.forEach(o=>{ const g=grupoDe(o); if(g!==g0){ h+=`<tr class="g"><td colspan="8">${g}</td></tr>`; g0=g; }
     const v=_pa.val[o.k], at=paAtual(o);
@@ -1362,11 +1364,11 @@ async function carregarIns(silencioso){
 const insAuto=(o,l)=>({c:Math.round((o.lin[l].tot-o.lin[l].perda)*1e6)/1e6,p:o.lin[l].perda});
 function insV(o,f){ const v=(_ins.val[o.id]||{})[f]; if(v==null||v==='') return null; const n=num(v); return n==null?NaN:n; }
 function insCalc(o){ let sai=0; LINHAS_INS.forEach(l=>{ const a=insAuto(o,l); const c=insV(o,'c|'+l), p=insV(o,'p|'+l); sai+=(c==null?a.c:c)+(p==null?a.p:p); });
-  const ent=insV(o,'ent')||0, dif=insV(o,'dif')||0, bon=insV(o,'bon')||0;
+  const ent=insV(o,'ent')||0, dif=-(insV(o,'dif')||0), bon=insV(o,'bon')||0;   // diferença digitada: + soma, − desconta
   return {sai,ent,dif,bon,est:o.ant+o.entSis+ent+o.outros-sai-dif-bon}; }
 function renderIns(){
   const L=LINHAS_INS;
-  let h=`<thead><tr><th rowspan="2">Insumo</th><th rowspan="2" class="c-ont">Ontem</th><th rowspan="2" class="c-ent">Entrada</th>${L.map(l=>`<th colspan="2" class="${LIN_COR[l]} gh">${l==='Emitec'?'IMETEC':l.toUpperCase()}</th>`).join('')}<th rowspan="2" class="c-dif">Diferença<br><small>+ faltou</small></th><th rowspan="2" class="c-bon">Bonific.<br>cliente</th><th rowspan="2" class="c-at">Estoque atual</th></tr>
+  let h=`<thead><tr><th rowspan="2">Insumo</th><th rowspan="2" class="c-ont">Ontem</th><th rowspan="2" class="c-ent">Entrada</th>${L.map(l=>`<th colspan="2" class="${LIN_COR[l]} gh">${l==='Emitec'?'IMETEC':l.toUpperCase()}</th>`).join('')}<th rowspan="2" class="c-dif">± Diferença<br><small>+ soma · − desconta</small></th><th rowspan="2" class="c-bon">Bonific.<br>cliente</th><th rowspan="2" class="c-at">Estoque atual</th></tr>
     <tr>${L.map(l=>`<th class="${LIN_COR[l]}">Consumo</th><th class="${LIN_COR[l]}">Perda</th>`).join('')}</tr></thead><tbody>`;
   _ins.lista.forEach(i=>{ const o=_ins.por[i.id], v=_ins.val[i.id]||{}, k=insCalc(o), adt=INS_ADITIVO.has(i.codigo);
     const inp=(f,ph,w,cls)=>`<input data-i="${i.id}" data-f="${f}" value="${v[f]!=null?esc(String(v[f])):''}" placeholder="${ph}" oninput="insSet(this)" style="width:${w||62}px" class="${cls||''} ${v[f]?'mud':''}">`;
@@ -1398,7 +1400,7 @@ async function gravarIns(){
       if(Math.abs(pF)>1e-9) mk(i.id,'perda',pF,{obs:ob,motivo:'Perda '+l});
     });   // o lote também fica guardado no lançamento do dia (lancamento_dia)
     const e=insV(o,'ent'); if(e) mk(i.id,e>0?'entrada':'ajuste',e,{obs:`Entrada de ${dd} (lançamento do dia)`,motivo:'Entrada'});
-    const df=insV(o,'dif'); if(df) mk(i.id,'ajuste',-df,{origem:'INVENTARIO',motivo:'Diferença do estoque',obs:`Diferença do fechamento de ${dd} (${df>0?'faltou':'sobrou'} ${fN(Math.abs(df),2)})`});
+    const df=insV(o,'dif'); if(df) mk(i.id,'ajuste',df,{origem:'INVENTARIO',motivo:'Diferença do estoque',obs:`Diferença do fechamento de ${dd} (${df<0?'faltou':'sobrou'} ${fN(Math.abs(df),2)})`});   // + soma, − desconta
     const b=insV(o,'bon'); if(b) mk(i.id,'saida',b,{motivo:'Bonificação para cliente',obs:`Bonificação para cliente ${dd}`}); });   // 'saida' = tipo que o insumos.html/fechamento conhecem
   // refaz o que o lançamento deste dia já tinha gravado (não duplica)
   const {error:ed}=await _supabase.from('insumos_movimentos').delete().eq('origem_id',tag).in('origem',['MANUAL','INVENTARIO']); if(ed) throw ed;
@@ -1533,13 +1535,13 @@ const felEntTipo=o=>o.categoria==='revenda'?'entrada':'producao';   // Preparado
 function felConsumoPrev(insId){ let t=0; _fel.ficha.filter(f=>f.insumo_id===insId).forEach(f=>{ const p=_fel.P[f.produto_id]; if(!p) return; const q=felV(p,'prod');
   if(q>0&&felEntTipo(p)==='producao') t+=Math.round((Number(f.qtd)||0)*q/(Number(f.por)||1)*1e4)/1e4; }); return t; }
 const felConsumo=o=>-(o.hoje.consumo||0)+felConsumoPrev(o.id);
-function felAtual(o){ return o.ant+o.hojeT+felV(o,'prod')+felV(o,'ent')-felV(o,'carregamento')-felV(o,'perda')-felV(o,'doacao')-felV(o,'rep')-felV(o,'dif')-felV(o,'anal')-felConsumoPrev(o.id); }
+function felAtual(o){ return o.ant+o.hojeT+felV(o,'prod')+felV(o,'ent')-felV(o,'carregamento')-felV(o,'perda')-felV(o,'doacao')-felV(o,'rep')+felV(o,'dif')-felV(o,'anal')-felConsumoPrev(o.id); }   // diferença: + soma, − desconta
 function renderFel(){
   const A=_fel.abas.find(a=>a.id===_felA)||_fel.abas[0];
   document.getElementById('fel-grupos').innerHTML=_fel.abas.map(a=>`<button class="chip ${a.id===A.id?'on':''}" onclick="_felA='${a.id}';renderFel()">${esc(a.t)}</button>`).join('');
-  const cols=A.tipo==='prod'?[['prod','+ Produção','c-prod'],['lote','Lote','c-prod',1],['anal','Em análise','c-ana'],['rep','− Reprovado','c-rep'],['dif','− Diferença','c-dif'],['carregamento','− Carregado','c-car'],...(A.lote2?[['lote_c','Lote','c-car',1]]:[])]
-    :A.tipo==='rev'?[['prod','+ Entrada','c-ent'],['dif','− Diferença','c-dif'],['carregamento','− Carregado','c-car']]
-    :[['ent','+ Entrada','c-ent'],['cons','− Consumo<br><small>da produção</small>','c-con',2],['perda','− Perda','c-rep'],['doacao','− Doação p/ cliente','c-bon'],['dif','− Diferença','c-dif']];
+  const cols=A.tipo==='prod'?[['prod','+ Produção','c-prod'],['lote','Lote','c-prod',1],['anal','Em análise','c-ana'],['rep','− Reprovado','c-rep'],['dif','± Diferença<br><small>+ soma · − desconta</small>','c-dif'],['carregamento','− Carregado','c-car'],...(A.lote2?[['lote_c','Lote','c-car',1]]:[])]
+    :A.tipo==='rev'?[['prod','+ Entrada','c-ent'],['dif','± Diferença<br><small>+ soma · − desconta</small>','c-dif'],['carregamento','− Carregado','c-car']]
+    :[['ent','+ Entrada','c-ent'],['cons','− Consumo<br><small>da produção</small>','c-con',2],['perda','− Perda','c-rep'],['doacao','− Doação p/ cliente','c-bon'],['dif','± Diferença<br><small>+ soma · − desconta</small>','c-dif']];
   let h=`<thead><tr><th>Item</th><th class="c-ont">Ontem</th>${cols.map(c=>`<th class="${c[2]}">${c[1]}</th>`).join('')}<th class="c-at">= Estoque atual</th></tr></thead><tbody>`;
   A.ids.forEach(id=>{ const o=_fel.P[id]; if(!o) return; const v=_fel.val[id]||{}, at=felAtual(o);
     const ja=Object.entries(o.hoje).filter(([t,q])=>t!=='consumo'&&q).map(([t,q])=>`${t==='carregamento'?'carregado':t==='producao'?'produção':t==='entrada'?'entrada':t==='diferenca'?'diferença':t} ${fN(Math.abs(q))}`).join(' · ');
@@ -1570,7 +1572,7 @@ function itensFel(){ const itens=[]; let ruim=null; if(!_fel) return {itens,ruim
     if(pe) itens.push({...base,tipo:'perda',quantidade:pe});
     if(rp) itens.push({...base,tipo:'perda',quantidade:rp,obs:'Reprovado'});
     if(dz) itens.push({...base,tipo:'doacao',quantidade:dz});
-    if(d) itens.push({...base,tipo:'diferenca',quantidade:-d}); });
+    if(d) itens.push({...base,tipo:'diferenca',quantidade:d}); });   // felis_lancar grava a diferença com o sinal dado: + soma, − desconta
   return {itens,ruim}; }
 async function gravarFel(){
   const {itens}=itensFel(); const D=_data, u=getUser(), tag=ldTag();
@@ -1626,7 +1628,7 @@ async function renderFim(){
     <div class="rc ${bloq.some(x=>/ · /.test(x))?'bad':''}"><div class="lab2">1 · Produção</div><div class="big">${fila.length} turno(s) · ${nOps} OP(s) a gravar</div>
       ${_linhas.map(l=>ln(esc(l.nome),`${porL[l.nome].n}/${TURNOS.length} turnos ${porL[l.nome].bad?'✖':porL[l.nome].n===TURNOS.length?'✔':''}`,porL[l.nome].bad?'neg':porL[l.nome].n===TURNOS.length?'okc':'')).join('')}</div>
     <div class="rc ${paDifs.length?'w':''}"><div class="lab2">2 · Estoque acabado</div><div class="big">${paDifs.length} diferença(s)</div>
-      ${paDifs.map(o=>ln(esc(o.rot),paDifV(o)>0?'faltou '+fN(paDifV(o)):'sobrou '+fN(-paDifV(o)),'warnc')).join('')||ln('todos','sem diferença','okc')}${paAn.map(o=>ln(esc(o.rot)+' <small>(em análise)</small>',fN(paAnal(o)),'warnc')).join('')}${paCxL.map(o=>ln(esc(o.rot)+' <small>(carregado sem baixa)</small>',fN(paCx(o)),'warnc')).join('')}</div>
+      ${paDifs.map(o=>ln(esc(o.rot),paDifV(o)>0?'−'+fN(paDifV(o))+' (faltou)':'+'+fN(-paDifV(o))+' (sobrou)','warnc')).join('')||ln('todos','sem diferença','okc')}${paAn.map(o=>ln(esc(o.rot)+' <small>(em análise)</small>',fN(paAnal(o)),'warnc')).join('')}${paCxL.map(o=>ln(esc(o.rot)+' <small>(carregado sem baixa)</small>',fN(paCx(o)),'warnc')).join('')}</div>
     <div class="rc"><div class="lab2">3 · Insumos</div><div class="big">${insTemAlgo()?'com lançamentos':'só automático'}</div>${ln('consumo das OPs','automático','okc')}</div>
     <div class="rc"><div class="lab2">4 · Abastecimento</div><div class="big">${fN(lAbs,1)} L novos</div>${ln('Abastecimentos a gravar',nAbs)}${ln('Já no sistema no dia',_abs?_abs.reg.length:0)}</div>
     <div class="rc"><div class="lab2">5 · Felisbina</div><div class="big">${fN(felProd)} produzido(s)</div>${ln('Movimentos a gravar',fel.itens.length)}${ln('Diferenças',felDifs,felDifs?'warnc':'')}</div>
