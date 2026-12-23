@@ -4443,8 +4443,9 @@ async function carregarLaudos(mesForcado){
   _lauAprov=new Set();
   const _idsOps=_lauOps.map(o=>o.id);
   for(let k=0;k<_idsOps.length;k+=150){
-    const pa=await safe(_supabase.from('producao_pallets').select('lancamento_id,produto,status')
-      .in('lancamento_id',_idsOps.slice(k,k+150)).eq('status','aprovado'),'pallets aprovados');
+    // (23/12) paginado: o mês passa de 1000 pallets aprovados e o resto vinha cortado → OP nova "sem aprovação" → laudo não saía
+    const pa=await safe(selectTodos(_supabase.from('producao_pallets').select('id,lancamento_id,produto,status')
+      .in('lancamento_id',_idsOps.slice(k,k+150)).eq('status','aprovado')),'pallets aprovados');
     pa.forEach(p=>_lauAprov.add(p.lancamento_id+'|'+_lauNorm(p.produto)));
   }
   _empresa=(empCfg&&empCfg[0])||{};
@@ -4518,7 +4519,7 @@ async function _lauGerarFaltantes(grupos){
     // situação de todos os pallets/bags das OPs desses lotes, numa leitura só
     const ids=[...new Set(sem.flatMap(g=>g.ops.map(o=>o.id)))], pal=[];
     for(let k=0;k<ids.length;k+=150){
-      const r=await _supabase.from('producao_pallets').select('lancamento_id,produto,status').in('lancamento_id',ids.slice(k,k+150));
+      const r=await selectTodos(_supabase.from('producao_pallets').select('id,lancamento_id,produto,status').in('lancamento_id',ids.slice(k,k+150)));
       if(r.error) throw r.error; pal.push(...(r.data||[]));
     }
     for(const g of sem.slice().reverse()){          // do mais antigo para o mais novo
@@ -5863,7 +5864,7 @@ const _lauEhHistorico=c=>!!(c&&c.data_fab&&String(c.data_fab).slice(0,10)<LAUDO_
 const _lauOpDono=g=>g.laudo?g.rep:(g.ops.find(o=>!_lauLaudos.some(l=>l.producao_id===o.id))||g.rep);
 // pallets/bags/cargas do lote (OPs do grupo × produtos do grupo) ainda sem julgamento
 async function _lauPendentesDoGrupo(g){
-  const r=await _supabase.from('producao_pallets').select('id,produto,status').in('lancamento_id',g.ops.map(o=>o.id));
+  const r=await selectTodos(_supabase.from('producao_pallets').select('id,produto,status').in('lancamento_id',g.ops.map(o=>o.id)));
   if(r.error) throw r.error;
   const nps=g.prods.map(_lauNorm);
   return (r.data||[]).filter(p=>nps.includes(_lauNorm(p.produto))&&p.status!=='aprovado'&&p.status!=='reprovado').length;
