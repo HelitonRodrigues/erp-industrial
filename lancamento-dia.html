@@ -272,7 +272,7 @@ const INICIO_5X2='2026-12-14', BASE_5X2={manha:8.40,noite:8.10,madrugada:5.23}, 
 const ehEscala5x2=()=>(_data||'')>=INICIO_5X2;
 const baseDe=k=>(ehEscala5x2()?BASE_5X2:BASE_6X1)[k]||7.33;
 const DIAS=['Domingo','Segunda-feira','Terça-feira','Quarta-feira','Quinta-feira','Sexta-feira','Sábado'];
-let _data='', _linhas=[], _prods=[], _motivos=[], _funcs=[], _escalas=[], _turnosCad=[], _fichas=[], _insCad=[];
+let _data='', _linhas=[], _prods=[], _motivos=[], _motTrab=new Set(), _funcs=[], _escalas=[], _turnosCad=[], _fichas=[], _insCad=[];
 let _R={};          // rascunhos do dia: chave linha|turno → linha da tabela lancamento_dia
 let _ops=[];        // OPs do dia (producao)
 let _todasOps=[];   // OPs de D e D+1 (inclui provisórias de qualquer turno)
@@ -319,7 +319,7 @@ async function carregarCadastros(){
   const [ln,pr,mo,fu,tu]=await Promise.all([
     _supabase.from('linhas_producao').select('id,nome,horimetro,produtos,status').order('nome'),
     _supabase.from('produtos').select('*').order('nome'),
-    _supabase.from('motivos_parada').select('nome,status').order('nome'),
+    _supabase.from('motivos_parada').select('nome,status,conta_como_trabalhada').order('nome'),
     _supabase.from('funcionarios').select('nome,status').order('nome'),
     _supabase.from('turnos').select('nome,calendario,refeicao_min')]);
   const [fi,ic]=await Promise.all([_supabase.from('insumos_ficha').select('*'),_supabase.from('insumos').select('id,codigo,nome,unidade_estoque,tipo,status')]);
@@ -327,6 +327,7 @@ async function carregarCadastros(){
   _linhas=(ln.data||[]).filter(l=>l.status!=='inativo'&&ORDEM_LINHAS.includes(l.nome)).sort((a,b)=>ORDEM_LINHAS.indexOf(a.nome)-ORDEM_LINHAS.indexOf(b.nome));
   _prods=(pr.data||[]).filter(p=>p.status!=='inativo');
   _motivos=(mo.data||[]).filter(m=>m.status!=='inativo').map(m=>m.nome);
+  _motTrab=new Set((mo.data||[]).filter(m=>m.conta_como_trabalhada===true).map(m=>N(m.nome)));   // ex.: ESVAZIANDO SILO — conta como hora trabalhada (igual producao.html)
   _funcs=(fu.data||[]).filter(f=>f.status!=='inativo'&&f.status!=='desligado').map(f=>f.nome);
   _turnosCad=tu.data||[];
 }
@@ -460,9 +461,11 @@ function calcular(d,linha,turno){
   // paradas de cada OP: todas as paradas do turno, na proporção do H.P do produto
   const todas=[...pf.map(x=>({...x,min:Math.round((x.min||0)*fator)})),...(auto?[auto]:[])].filter(x=>x.min>0);
   porProd.forEach(p=>{ const sh=parado>0?p.hp/parado:0;
-    p.paradas=todas.map(x=>({...x,min:Math.round(x.min*sh)})).filter(x=>x.min>0); });
-  const disp=baseTurno>0?trab/baseTurno:0;
-  return {prods:porProd,trab,base,baseTurno,parado,pfMin,parMin,falta,auto,fator,disp,lenhaM3,erros,avisos,ant,hseT};
+    p.paradas=todas.map(x=>({...x,min:Math.round(x.min*sh)})).filter(x=>x.min>0);
+    p.hpt=r2(p.paradas.filter(x=>_motTrab.has(N(x.motivo))).reduce((a,x)=>a+x.min,0)/60); });   // parada que conta como trabalhada → H.T
+  const ptMin=lv?0:Math.round(pf.filter(x=>_motTrab.has(N(x.motivo))).reduce((a,x)=>a+(x.min||0),0)*fator);
+  const disp=baseTurno>0?Math.min((trab+ptMin/60)/baseTurno,1):0;
+  return {prods:porProd,trab,base,baseTurno,parado,pfMin,parMin,falta,auto,fator,disp,lenhaM3,erros,avisos,ant,hseT,ptMin};
 }
 function capDe(p){ const c=num(p.cap); if(c) return c;
   // o mesmo "por pallet" da última OP desse produto (Liga 10 kg tem 140/180/200)
@@ -658,6 +661,7 @@ function edResumo(){
       <div class="kv"><span>Trabalhado (horímetro)</span><b style="color:var(--ok)">${fH(c.trab)}</b></div>
       <div class="kv"><span>Parado</span><b>${fH(c.parado)}</b></div>
       <div class="kv"><span>Paradas lançadas</span><b>${fH(c.pfMin/60)}</b></div>
+      ${c.ptMin?`<div class="kv"><span>… que contam como trabalhada <small style="color:var(--ink3)">(ex.: esvaziando silo)</small></span><b style="color:var(--ok)">${fH(c.ptMin/60)}</b></div>`:''}
       <div class="meter"><i style="width:${pT}%;background:var(--ok)">${pT>=18?'trabalhado '+fN(pT)+'%':''}</i><i style="width:${pP}%;background:#64748b">${pP>=14?'paradas':''}</i><i style="width:${pF}%;background:#f59e0b"></i></div>
       ${caixa}
       ${alimHTML(c)}<div class="kv" style="border:none;margin-top:6px"><span>Disponibilidade</span><b style="color:${c.disp>=0.85?'var(--ok)':'var(--bad)'}">${fN(c.disp*100)}%</b></div>`;
@@ -688,7 +692,7 @@ function edMudou(full){ if(_ed.status!=='nao_rodou') _ed.status='rascunho'; _ed.
 function edRef(v){ _ed.dados.desligou_refeicao=v; edMudou(true); }
 /* alimentação da linha no turno: com ensaque (conta normal) ou SEM ensaque (fora do sc/h e da meta) */
 function alimHTML(c){ const d=_ed.dados, sem=d.alim_modo==='sem';
-  const q=c.prods.reduce((s,p)=>s+(ehGranel(p.produto)?0:p.q),0), he=Math.max(c.trab-(c.hseT||0),0);
+  const q=c.prods.reduce((s,p)=>s+(ehGranel(p.produto)?0:p.q),0), he=Math.max(c.trab+(c.ptMin||0)/60-(c.hseT||0),0);
   return `<div class="kv" style="flex-wrap:wrap"><span>Alimentação</span><span class="seg"><button class="${!sem?'on':''}" onclick="edAlim('com')">com ensaque</button><button class="${sem?'on':''}" onclick="edAlim('sem')">SEM ensaque</button></span></div>
     ${sem?`<div class="kv"><span>Horas alimentando sem ensaque</span><input value="${d.alim_h!=null?vIn(d.alim_h):''}" placeholder="0" inputmode="decimal" oninput="edAlimH(this)" onblur="edResumo()" style="width:80px;border:1px solid #cbd5e1;border-radius:8px;padding:5px 8px;font:700 14px inherit;text-align:right"></div>`:''}
     ${q>0&&he>0?`<div class="kv"><span>Média sc/h${c.hseT?` <small style="color:var(--ink3)">(sem ${fH(c.hseT)} de alimentação)</small>`:''}</span><b>${fN(q/he,1)}</b></div>`:''}`; }
@@ -1000,16 +1004,17 @@ function opParaRow(r,p,c,existente){
   const pallets=gr?[]:palletsDe(q,capDe(p));
   const meta=(()=>{ const l=_linhas.find(x=>x.nome===r.linha); const cat=(l&&l.produtos||[]).find(x=>N(x.nome)===N(lp)); const ch=parseFloat(cat&&cat.capHora)||0;
     const hm=Math.max(p.hd-(p.hse||0),0); return gr?ch*1000*hm:ch*hm; })();
-  const it={produto:p.produto,linha_produto:lp,hi:p.hi,hf:p.hf,ht:p.h,ht_horimetro:p.h,ht_parada_trabalhada:0,hd:p.hd,
+  const hpt=p.hpt||0;   // parada que conta como trabalhada (motivos_parada.conta_como_trabalhada) entra no H.T, sai do H.P — igual producao.html
+  const it={produto:p.produto,linha_produto:lp,hi:p.hi,hf:p.hf,ht:r2(p.h+hpt),ht_horimetro:p.h,ht_parada_trabalhada:hpt,hd:p.hd,
     total_sacos:q,sacos_pallets:pallets.reduce((s,x)=>s+x.total,0),sobra_sacos:0,sobra_em_pallet:true,pallets,perda_embalagem:num(p.perda)||0,
     lote:(existente&&(existente.produtos_op||[])[0]?.lote)||lv.lote,validade:(existente&&(existente.produtos_op||[])[0]?.validade)||lv.validade};
   if(p.elevador) it.elevador=true;
   if(linhaLV(r.linha)&&num(p.conchas)!=null) it.conchas=num(p.conchas);
   const turnoMin=c.baseTurno*60;
   const paradas=(p.paradas||[]).map(x=>({motivo:x.motivo,h_ini:x.h_ini||null,h_fim:x.h_fim||null,duracao_min:x.min,duracao_h:r2(x.min/60),duracao_horim:r2(x.min/60),
-    pct_turno:turnoMin?r2(x.min/turnoMin*100):0,conta_trabalhada:false,obs_parada_item:x.obs||(x.auto?'calculado pelo horímetro':null)}));
+    pct_turno:turnoMin?r2(x.min/turnoMin*100):0,conta_trabalhada:_motTrab.has(N(x.motivo)),obs_parada_item:x.obs||(x.auto?'calculado pelo horímetro':null)}));
   return {data:r.data,dia_semana:DIAS[new Date(r.data+'T12:00').getDay()],linha:r.linha,turno:r.turno,encarregado:d.encarregado||null,
-    equipe:d.equipe||[],produto:p.produto,ht:p.h,hp:p.hp,h_sem_ensaque:p.hse||0,total_sacos:q,eficiencia:meta>0?Math.round(q/meta*100):0,
+    equipe:d.equipe||[],produto:p.produto,ht:r2(p.h+hpt),hp:r2(Math.max(p.hp-hpt,0)),h_sem_ensaque:p.hse||0,total_sacos:q,eficiencia:meta>0?Math.round(q/meta*100):0,
     produtos_op:[it],paradas_op:paradas,consumo_lenha:p.lenha||null,lote_mp:d.lote_mp||existente?.lote_mp||null,atualizado_em:new Date().toISOString()};
 }
 /* turnos que vão para o sistema no Fechar o dia */
