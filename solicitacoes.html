@@ -1464,6 +1464,8 @@ async function nfAnexar(files){
     const nome=(f.name||'').toLowerCase();
     if(nome.endsWith('.xml')||f.type==='text/xml'||f.type==='application/xml'){
       try{_nfLerXml(await f.text());}catch(e){toast('Não consegui ler o XML: '+(e.message||e),'warning');}
+    }else if((nome.endsWith('.pdf')||f.type==='application/pdf')&&!_nf.chave){
+      try{await _nfLerPdf(f);}catch(e){console.error(e);toast('Anexei o PDF, mas não consegui ler o texto: '+(e.message||e)+' — preencha à mão.','warning');}
     }
   }
   nfRender();
@@ -1503,8 +1505,115 @@ function _nfLerXml(txt){
     // aplica o casamento (destino, saldo em aberto…) sem perder a quantidade e o preço da nota
     itens.forEach(it=>{if(it.nomeBusca){const q=it.qtd,v=it.vu;_nfAplicarItem(it,it.nomeBusca);it.qtd=q;it.vu=v;_nfAutoAlocar(it);}});
   }
+  _nfVincAuto();
   const faltam=itens.filter(i=>!i.itemId).length;
   toast(`XML lido: NF ${_nf.numero} · ${_nf.forn} · ${itens.length} item(ns)${faltam?` — ${faltam} sem cadastro, escolha na lista`:''}.`,faltam?'warning':'success');
+}
+/* ── PDF da DANFE: lê o texto (com posição) e monta a nota igual ao XML ── */
+function _nfNumBR(s){const t=String(s||'').trim();if(!/^-?[\d.]+(,\d+)?$/.test(t)&&!/^-?\d+(\.\d+)?$/.test(t))return null;const v=t.includes(',')?Number(t.replace(/\./g,'').replace(',','.')):Number(t);return isFinite(v)?v:null;}
+function _nfDanfe(pages){
+  const out={numero:'',serie:'',chave:'',cnpj:'',emissao:'',forn:'',frete:0,desconto:0,itens:[]};
+  const all=pages.flatMap((p,pg)=>p.map(i=>({...i,pg})));
+  const txt=all.map(i=>i.s).join(' \n ');
+  // chave de acesso: 44 dígitos (traz CNPJ do emitente, série e número)
+  const mc=txt.replace(/(\d{4})\s+(?=\d{4})/g,'$1').match(/\b(\d{44})\b/);
+  if(mc){out.chave=mc[1];out.cnpj=mc[1].slice(6,20);out.serie=String(Number(mc[1].slice(22,25)));out.numero=String(Number(mc[1].slice(25,34)));}
+  if(!out.numero){const mn=txt.match(/N[º°o]\.?\s*([\d.]{3,})/i);if(mn)out.numero=String(Number(mn[1].replace(/\D/g,'')));}
+  const mr=txt.match(/RECEBEMOS DE\s+(.+?)\s+OS PRODUTOS/i);if(mr)out.forn=mr[1].replace(/\s*-\s*MATRIZ$/i,'').trim();
+  // valor que fica logo abaixo de um rótulo (mesma "caixinha" da DANFE)
+  const abaixo=(re,pg=0,teste=_nfNumBR)=>{const L=all.find(i=>i.pg===pg&&re.test(i.s));if(!L)return null;
+    const prox=all.filter(i=>i.pg===pg&&Math.abs(i.y-L.y)<1.5&&i.x>L.x+1).map(i=>i.x).sort((a,b)=>a-b)[0]||L.x+160;
+    const c=all.filter(i=>i.pg===pg&&i.y<L.y-1&&i.y>L.y-16&&i.x>=L.x-3&&i.x<prox&&teste(i.s)!=null).sort((a,b)=>b.y-a.y);return c[0]?teste(c[0].s):null;};
+  const dt=abaixo(/^DATA DA EMISS/i,0,s=>{const m=String(s).match(/(\d{2})\/(\d{2})\/(\d{4})/);return m?`${m[3]}-${m[2]}-${m[1]}`:null;});if(dt)out.emissao=dt;
+  out.frete=abaixo(/^VALOR DO FRETE/i)||0;out.desconto=abaixo(/^DESCONTO$/i)||0;
+  // itens: tabela "DADOS DOS PRODUTOS" — colunas pelo cabeçalho de cada página
+  pages.forEach((p,pg)=>{
+    const hd=p.find(i=>/DESCRI[CÇ][AÃ]O DO PRODUTO|DESCRI[CÇ][AÃ]O DOS? PRODUTOS?|^DESCRI/i.test(i.s)&&p.some(j=>/^QTDE|^QUANT|^QTD/i.test(j.s)&&Math.abs(j.y-i.y)<12)), hq=hd&&p.filter(j=>/^QTDE|^QUANT|^QTD/i.test(j.s)&&Math.abs(j.y-hd.y)<12).sort((a,b)=>a.x-b.x)[0];if(!hq||!hd)return;
+    const band=p.filter(i=>Math.abs(i.y-hq.y)<12);
+    const xCst=(band.find(i=>/^CST|^NCM/i.test(i.s))||{}).x||hq.x-25;
+    const hv=band.filter(i=>/^VALOR|^V\.|^UNIT|^TOTAL/i.test(i.s)&&i.x>hq.x).sort((a,b)=>a.x-b.x);
+    const xVu=hv.length?hv[0].x:hq.x+30, xVt=(hv.find(i=>i.x>xVu+15)||{}).x||xVu+40;
+    const xFim=(band.find(i=>/BASE|BC |ICMS/i.test(i.s)&&i.x>xVt+5)||{}).x||xVt+45;
+    const yHead=Math.min(...band.map(i=>i.y)), fimTab=p.filter(i=>/^DADOS ADICIONAIS|^INFORMA[CÇ][OÕ]ES COMPLEMENTARES|^C[AÁ]LCULO DO ISSQN|^DATA E HORA DA IMPRESS/i.test(i.s)&&i.y<yHead).map(i=>i.y).sort((a,b)=>b-a)[0]||0;
+    const rows=[];p.filter(i=>i.y<yHead-1&&i.y>fimTab+1).forEach(i=>{let r=rows.find(r=>Math.abs(r.y-i.y)<2.5);if(!r){r={y:i.y,its:[]};rows.push(r);}r.its.push(i);});
+    rows.sort((a,b)=>b.y-a.y);
+    const col=i=>{const c=i.x+(i.w||0)/2;return i.x<xCst-2?'d':c<hq.x-2?'cst':c<xVu-2?'q':c<xVt-2?'vu':c<xFim-2?'vt':'x';};
+    let cur=null;
+    rows.forEach(r=>{
+      const g={d:[],q:[],vu:[],vt:[]};r.its.sort((a,b)=>a.x-b.x).forEach(i=>{const k=col(i);if(g[k])g[k].push(i.s);});
+      const q=_nfNumBR(g.q[0]),vu=_nfNumBR(g.vu[0]),vt=_nfNumBR(g.vt[0]);
+      if(q!=null&&vu!=null&&vt!=null&&q>0&&Math.abs(q*vu-vt)<=Math.max(0.05,vt*0.02)){
+        const d=g.d.join(' ').trim(), m=d.match(/^([A-Z0-9.\-\/]{1,20})\s+-\s+(.+)$/i);
+        cur={cProd:m?m[1]:'',xProd:m?m[2]:d,qCom:q,vUnCom:vu,vProd:vt,uCom:''};out.itens.push(cur);return;}
+      if(!cur)return;
+      if(!cur.uCom&&g.q.length&&_nfNumBR(g.q[0])==null)cur.uCom=g.q[0].trim();
+      const d=g.d.join(' ').trim();if(d&&!/^NCM\b|cClassTrib|^CEST|^FCI|^EAN|^GTIN/i.test(d))cur.xProd=(cur.xProd+' '+d).trim();
+    });
+  });
+  return out;
+}
+
+function _nfScript(src){return new Promise((ok,err)=>{if([...document.scripts].some(x=>x.src===src))return ok();const x=document.createElement('script');x.src=src;x.onload=ok;x.onerror=()=>err(new Error('sem internet para o leitor de PDF'));document.head.appendChild(x);});}
+async function _nfLerPdf(f){
+  await _nfScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js');
+  pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  const doc=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise;const pages=[];
+  for(let pg=1;pg<=Math.min(doc.numPages,10);pg++){const tc=await (await doc.getPage(pg)).getTextContent();
+    pages.push(tc.items.filter(i=>i.str&&i.str.trim()).map(i=>({x:i.transform[4],y:i.transform[5],w:i.width||0,s:i.str})));}
+  if(pages.reduce((a,p)=>a+p.length,0)<20){toast('Esse PDF é imagem (escaneado), sem texto para ler — anexei, preencha à mão ou use o XML.','warning');return;}
+  const d=_nfDanfe(pages);
+  if(d.numero)_nf.numero=d.numero;if(d.serie)_nf.serie=d.serie;if(d.chave)_nf.chave=d.chave;if(d.cnpj)_nf.cnpj=d.cnpj;if(d.emissao)_nf.emissao=d.emissao;
+  const fo=(_fornecedores||[]).find(x=>d.cnpj&&x.cnpj===d.cnpj)||(_fornecedores||[]).find(x=>d.forn&&(_nfNormNome(x.nome)===_nfNormNome(d.forn)||_nfNormNome(x.razao).startsWith(_nfNormNome(d.forn))));
+  if(fo||d.forn)_nf.forn=fo?fo.nome:d.forn;
+  _nf.frete=Number(d.frete)||0;_nf.desconto=Number(d.desconto)||0;
+  const fid=fo?fo.id:null;
+  const itens=d.itens.map(p=>{
+    const an=_nfAliasNorm(p.xProd), al=fid&&(_nf.aliases||[]).find(a=>a.fornecedor_id===fid&&a.texto_norm===an);
+    const cad=(al&&(_itens||[]).find(x=>x.id===al.insumo_id))||(_itens||[]).find(x=>_nfNormNome(x.nome)===_nfNormNome(p.xProd))
+      ||(p.cProd?(_itens||[]).find(x=>x.codigo&&String(x.codigo).toUpperCase()===String(p.cProd).toUpperCase()):null);
+    return {uid:_nfUid(),nomeBusca:cad?cad.nome:'',itemId:null,nome:'',un:'',tipo:'',qtd:p.qCom,vu:p.vUnCom,destino:'aplicado',aloc:{},natId:'',ccId:'',textoNota:p.xProd,unNota:p.uCom,viaApelido:!!al};
+  });
+  if(!itens.length){toast(`PDF lido: NF ${_nf.numero||'?'} · ${_nf.forn||'?'} — não achei a tabela de itens, preencha os itens à mão.`,'warning');return;}
+  _nf.itens=itens;
+  itens.forEach(it=>{if(it.nomeBusca){const q=it.qtd,v=it.vu;_nfAplicarItem(it,it.nomeBusca);it.qtd=q;it.vu=v;_nfAutoAlocar(it);}});
+  _nfVincAuto();
+  const soma=itens.reduce((a,i)=>a+i.qtd*i.vu,0),faltam=itens.filter(i=>!i.itemId).length;
+  toast(`PDF lido: NF ${_nf.numero} · ${_nf.forn} · ${itens.length} item(ns) · ${_nfBRL(soma)}${faltam?` — ${faltam} para vincular ao item solicitado`:''}.`,faltam?'warning':'success');
+}
+/* ── 🔗 vincular o item da nota ao item solicitado ── */
+const _nfTk=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/[^A-Z0-9]+/g,' ').split(/\s+/).filter(t=>t&&!_nfSTOP.has(t)&&t.length>1);
+function _nfScore(texto,nome){
+  const a=_nfTk(texto),b=_nfTk(nome);if(!a.length||!b.length)return 0;
+  const tem=(t,L)=>L.some(x=>x===t||(x.length>=4&&t.length>=4&&(x.startsWith(t.slice(0,5))||t.startsWith(x.slice(0,5)))));
+  const ib=b.filter(t=>tem(t,a)).length/b.length, ia=a.filter(t=>tem(t,b)).length/a.length;
+  return 0.75*ib+0.25*ia;
+}
+function _nfCandidatos(it){
+  const fn=_nfNormNome(_nf.forn);
+  return _nfLinhasTodas().map(l=>({l,s:_nfScore(it.textoNota||it.nomeBusca,l.nomeItem)+(fn&&_nfNormNome(l.forn)===fn?0.15:0),livre:Math.max(0,l.rest-_nfUsado(l.key,it.uid))}))
+    .sort((a,b)=>b.s-a.s||String(a.l.data).localeCompare(String(b.l.data)));
+}
+function _nfVincAuto(){
+  (_nf.itens||[]).forEach(it=>{if(it.itemId||!it.textoNota)return;
+    const c=_nfCandidatos(it).filter(x=>x.livre>0)[0];if(c&&c.s>=0.5)nfVincular(it.uid,c.l.key,true);});
+}
+function nfVincular(uid,key,silencioso){
+  const it=_nf.itens.find(x=>x.uid===uid);if(!it)return;
+  if(!key){it.vinc=null;if(!silencioso)nfRender();return;}
+  const l=_nfLinhasTodas().find(x=>x.key===key);if(!l)return;
+  const cad=(_itens||[]).find(x=>x.id===l.insumo_id);
+  if(!cad){toast('O item "'+l.nomeItem+'" da solicitação não está no cadastro.','warning');return;}
+  const q=it.qtd,v=it.vu;_nfAplicarItem(it,cad.nome);it.qtd=q;it.vu=v;it.viaApelido=false;it.vinc=key;
+  _nfAutoAlocar(it,key);
+  if(!silencioso)nfRender();
+}
+function _nfRotLinha(l){return (l.tipo==='pedido'?`Pedido #${String(l.pedido.numero||0).padStart(4,'0')}${l.sol?' · Sol #'+String(l.sol.numero||0).padStart(4,'0'):''}`:`Sol #${String(l.sol.numero||0).padStart(4,'0')}`)+' · '+l.nomeItem;}
+function _nfSelVinc(it){
+  const C=_nfCandidatos(it), atual=it.vinc||(Object.keys(it.aloc||{}).find(k=>Number(it.aloc[k])>0))||'';
+  const ops=C.map(x=>`<option value="${x.l.key}" ${x.l.key===atual?'selected':''}>${x.s>=0.5?'★ ':''}${_nfEsc(_nfRotLinha(x.l))} — falta ${qShow(x.livre)} ${_nfEsc(x.l.un||'')}${x.l.forn?' · '+_nfEsc(x.l.forn):''}</option>`).join('');
+  return `<div style="display:flex;gap:8px;align-items:center;margin-top:8px;background:${atual?'#f0fdf4':'#eff6ff'};border:1.5px solid ${atual?'#86efac':'#93c5fd'};border-radius:10px;padding:6px 10px;">
+    <strong style="font-size:12px;white-space:nowrap;color:#1e3a5f;">🔗 Item solicitado:</strong>
+    <select class="form-input" style="flex:1;font-size:13px;" onchange="nfVincular('${it.uid}',this.value)"><option value="">— ${atual?'desvincular':'escolha o item da solicitação/pedido'} —</option>${ops}</select></div>`;
 }
 function _nfAplicarItem(it,valor){
   it.nomeBusca=valor;
@@ -1516,22 +1625,26 @@ function _nfAplicarItem(it,valor){
 function nfRemItem(uid){_nf.itens=_nf.itens.filter(x=>x.uid!==uid);if(!_nf.itens.length)nfAddItem();nfRender();}
 function _nfLinhasAbertas(itemId){
   if(!itemId)return [];
+  return _nfLinhasTodas().filter(l=>l.insumo_id===itemId);
+}
+/* todas as linhas em aberto (pedido ou solicitação aprovada sem pedido), de qualquer item — base do 🔗 vincular */
+function _nfLinhasTodas(){
   const out=[];
   (_comprasPeds||[]).filter(p=>['emitido','aguardando_entrega','recebido_parcial'].includes(p.status)).forEach(p=>{
     (p.itens||[]).forEach((i,idx)=>{
-      if(i.insumo_id!==itemId)return;
+      if(!i.insumo_id)return;
       const rest=Math.max(0,(Number(i.qtd)||0)-(Number(i.qtd_recebida)||0));if(rest<=0)return;
       const sol=(_comprasSols||[]).find(c=>c.id===p.solicitacao_id)||null;
-      const si=sol?(sol.itens||[]).find(x=>x.insumo_id===itemId):null;
-      out.push({key:'p:'+p.id+':'+idx,tipo:'pedido',pedido:p,idx,rest,forn:p.fornecedor||'',sol,si,data:p.data||'',preco:Number(i.preco_unit)||0});
+      const si=sol?(sol.itens||[]).find(x=>x.insumo_id===i.insumo_id):null;
+      out.push({key:'p:'+p.id+':'+idx,tipo:'pedido',pedido:p,idx,rest,forn:p.fornecedor||'',sol,si,data:p.data||'',preco:Number(i.preco_unit)||0,insumo_id:i.insumo_id,nomeItem:i.nome||(si&&si.nome)||'',un:i.unidade||''});
     });
   });
   const comPedido=new Set((_comprasPeds||[]).filter(p=>p.status!=='cancelado').map(p=>p.solicitacao_id).filter(Boolean));
   (_comprasSols||[]).filter(c=>['aprovada','aguardando_cotacao','em_cotacao'].includes(c.status)&&!comPedido.has(c.id)).forEach(c=>{
     (c.itens||[]).forEach((i,idx)=>{
-      if(i.insumo_id!==itemId)return;
+      if(!i.insumo_id)return;
       const q=Number(i.quantidade!=null?i.quantidade:i.qtd)||0;if(q<=0)return;
-      out.push({key:'s:'+c.id+':'+idx,tipo:'solicitacao',sol:c,si:i,idx,rest:q,forn:'',data:c.data||'',preco:q?(Number(i.custo_estimado)||0)/q:0});
+      out.push({key:'s:'+c.id+':'+idx,tipo:'solicitacao',sol:c,si:i,idx,rest:q,forn:'',data:c.data||'',preco:q?(Number(i.custo_estimado)||0)/q:0,insumo_id:i.insumo_id,nomeItem:i.nome||'',un:i.unidade||''});
     });
   });
   const fn=String(_nf.forn||'').toLowerCase().trim();
@@ -1539,22 +1652,25 @@ function _nfLinhasAbertas(itemId){
   return out;
 }
 // distribui a quantidade da nota nas linhas abertas (fornecedor da nota e mais antigo primeiro)
-function _nfAutoAlocar(it){
+// quanto desta linha os OUTROS itens da nota já pegaram (2 itens da nota podem ir para o mesmo item solicitado)
+function _nfUsado(key,uid){return (_nf&&_nf.itens||[]).filter(x=>x.uid!==uid).reduce((a,x)=>a+(Number(x.aloc&&x.aloc[key])||0),0);}
+function _nfAutoAlocar(it,keyPrim){
   it.aloc={};let rest=Number(it.qtd)||0;
-  _nfLinhasAbertas(it.itemId).forEach(l=>{const q=Math.min(rest,l.rest);if(q>0){it.aloc[l.key]=q;rest-=q;}});
+  const L=_nfLinhasAbertas(it.itemId);if(keyPrim)L.sort((a,b)=>(b.key===keyPrim)-(a.key===keyPrim));
+  L.forEach(l=>{const q=Math.min(rest,Math.max(0,l.rest-_nfUsado(l.key,it.uid)));if(q>0){it.aloc[l.key]=q;rest-=q;}});
 }
 function _nfSobra(it){return Math.max(0,(Number(it.qtd)||0)-Object.values(it.aloc||{}).reduce((a,q)=>a+(Number(q)||0),0));}
 function nfSetItem(uid,campo,valor){
   const it=_nf.itens.find(x=>x.uid===uid);if(!it)return;
   if(campo==='nome'){
     // estoque quando o item tem estoque mínimo (ou é EPI); senão é aplicado direto
-    const achou=_nfAplicarItem(it,valor);it.viaApelido=false;
+    const achou=_nfAplicarItem(it,valor);it.viaApelido=false;it.vinc=null;
     if(achou&&!it.vu)it.vu=Number(achou.custo_unitario)||0;
     _nfAutoAlocar(it);
     const l0=_nfLinhasAbertas(it.itemId)[0];if(l0&&l0.preco&&!Number(it.vu))it.vu=l0.preco;
     nfRender();return;
   }
-  if(campo==='qtd'){it.qtd=parseFloat(valor)||0;_nfAutoAlocar(it);nfRender();return;}
+  if(campo==='qtd'){it.qtd=parseFloat(valor)||0;_nfAutoAlocar(it,it.vinc);nfRender();return;}
   if(campo==='vu'){it.vu=parseFloat(valor)||0;nfRenderTotais();return;}
   it[campo]=valor;nfRender();
 }
@@ -1579,7 +1695,7 @@ function nfRender(){
     <datalist id="nf-item-lista">${(_itens||[]).filter(i=>i.status!=='inativo').map(i=>`<option value="${_nfEsc(i.nome)}">`).join('')}</datalist>`;
   const anexo=`<div style="border:2px dashed #94a3b8;border-radius:12px;padding:10px 12px;margin-bottom:12px;background:#f8fafc;display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
       <label class="btn btn-secondary btn-sm" style="cursor:pointer;">📎 Anexar a nota<input type="file" multiple accept=".xml,.pdf,image/*" style="display:none;" onchange="nfAnexar(this.files);this.value='';"></label>
-      <span style="font-size:12px;color:#475569;">PDF ou foto da nota e, se tiver, o <strong>XML</strong> — com o XML a nota se preenche sozinha (fornecedor, número, itens, quantidades, preços, frete e desconto).</span>
+      <span style="font-size:12px;color:#475569;"><strong>PDF da nota (DANFE)</strong> ou o <strong>XML</strong> — a nota se preenche sozinha (fornecedor, número, itens, quantidades e preços) e cada item já vem ligado ao item solicitado; confira o 🔗 de cada um. Foto só anexa.</span>
       ${_nf.arquivos.length?`<div style="width:100%;display:flex;gap:6px;flex-wrap:wrap;">${_nf.arquivos.map((f,ix)=>`<span style="background:#e0f2fe;border-radius:999px;padding:3px 10px;font-size:12px;">${/\.xml$/i.test(f.name||'')?'🧾':'📄'} ${_nfEsc(f.name||'arquivo')} <a href="javascript:void 0" style="color:#dc2626;text-decoration:none;" onclick="nfTirarArquivo(${ix})">✕</a></span>`).join('')}</div>`:''}
       ${_nf.chave?`<div style="width:100%;font-size:11px;color:#64748b;">Chave: ${_nfEsc(_nf.chave)}${_nf.cnpj?' · CNPJ '+_nfEsc(_nf.cnpj):''}</div>`:''}
     </div>`;
@@ -1621,6 +1737,7 @@ function nfRender(){
         <div style="font-size:12px;"><div class="form-label" style="font-size:11px;">Total</div><strong id="nf-vt-${it.uid}" style="color:#15803d;">${_nfBRL((Number(it.qtd)||0)*(Number(it.vu)||0))}</strong></div>
         <button class="btn btn-ghost btn-sm" style="color:#dc2626;" onclick="nfRemItem('${it.uid}')" title="Tirar este item">✕</button>
       </div>
+      ${it.textoNota||it.nomeBusca?_nfSelVinc(it):''}
       ${it.itemId?`<div style="display:flex;gap:14px;align-items:center;margin-top:8px;font-size:12px;flex-wrap:wrap;">
         <strong>Destino:</strong>
         <label style="cursor:pointer;"><input type="radio" name="nfd-${it.uid}" ${it.destino==='estoque'?'checked':''} onchange="nfSetItem('${it.uid}','destino','estoque')" ${it.tipo==='epi'?'disabled':''}> 📦 Fica no estoque <span style="color:#94a3b8;">(custo entra na saída)</span></label>
@@ -1662,7 +1779,7 @@ async function nfSalvar(){
   for(const it of itens){
     const tot=Object.values(it.aloc).reduce((a,q)=>a+(Number(q)||0),0);
     if(tot>Number(it.qtd)+1e-6){toast(`"${it.nome}": distribuído (${qShow(tot)}) passa da quantidade da nota (${qShow(it.qtd)}).`,'danger');return;}
-    for(const l of _nfLinhasAbertas(it.itemId)){if((Number(it.aloc[l.key])||0)>l.rest+1e-6){toast(`"${it.nome}": ${qShow(it.aloc[l.key])} passa do que falta receber nessa linha (${qShow(l.rest)}).`,'danger');return;}}
+    for(const l of _nfLinhasAbertas(it.itemId)){const tl=(Number(it.aloc[l.key])||0)+_nfUsado(l.key,it.uid);if((Number(it.aloc[l.key])||0)>0&&tl>l.rest+1e-6){toast(`"${l.nomeItem||it.nome}": a nota manda ${qShow(tl)} para a mesma linha, que só tem ${qShow(l.rest)} para receber.`,'danger');return;}}
     if(_nfSobra(it)>1e-6&&(!it.natId||!it.ccId)){toast(`"${it.nome}": ${qShow(_nfSobra(it))} sem pedido — informe natureza e centro de custo.`,'warning');return;}
   }
   const btn=document.getElementById('nf-btn-salvar');if(btn){btn.disabled=true;btn.textContent='⏳ Lançando...';}
