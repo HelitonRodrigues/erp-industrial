@@ -404,8 +404,14 @@
 <!-- CONFIRMAÇÃO -->
 <div id="m-nf" class="modal-overlay hidden" onclick="if(event.target===this)closeModal('m-nf')" style="z-index:10095;">
   <div class="modal modal-lg" style="max-width:1080px;width:96vw;max-height:94vh;overflow-y:auto;">
-    <div class="modal-header"><div class="modal-title">🧾 Entrada por Nota Fiscal</div><button class="modal-close" onclick="closeModal('m-nf')">✕</button></div>
+    <div class="modal-header"><div class="modal-title">🧾 Entrada por nota fiscal</div><button class="modal-close" onclick="closeModal('m-nf')">✕</button></div>
     <div id="nf-corpo"></div>
+  </div>
+</div>
+<div id="m-nf-vinc" class="modal-overlay hidden" onclick="if(event.target===this)closeModal('m-nf-vinc')" style="z-index:10120;">
+  <div class="modal modal-lg" style="max-width:820px;width:94vw;max-height:90vh;overflow-y:auto;">
+    <div class="modal-header"><button class="btn btn-secondary btn-sm" id="nfv-voltar" style="display:none;margin-right:10px;" onclick="_nfEsc1.grupo=null;_nfEscRender()">← Voltar</button><div class="modal-title" id="nfv-tit">🔗 De qual solicitação é?</div><button class="modal-close" onclick="closeModal('m-nf-vinc')">✕</button></div>
+    <div id="nfv-corpo"></div>
   </div>
 </div>
 <div id="m-receb-sol" class="modal-overlay hidden" onclick="if(event.target===this)closeModal('m-receb-sol')" style="z-index:10090;">
@@ -1447,7 +1453,7 @@ function _nfNatDe(txt){const c=_nfCod(txt);return c?(_naturezas||[]).find(n=>n.c
 function _nfCcDe(txt){const c=_nfCod(txt);return c?(_centrosCusto||[]).find(n=>n.codigo===c)||null:null;}
 function nfAbrir(){
   if(typeof guardAction==='function'&&!guardAction('solicitacoes','edit'))return;
-  _nf={forn:'',numero:'',serie:'',chave:'',cnpj:'',emissao:new Date().toISOString().slice(0,10),entrada:new Date().toISOString().slice(0,10),frete:0,desconto:0,obs:'',itens:[],arquivos:[],aliases:null};
+  _nf={forn:'',numero:'',serie:'',chave:'',cnpj:'',emissao:new Date().toISOString().slice(0,10),entrada:new Date().toISOString().slice(0,10),frete:0,desconto:0,totalNota:0,obs:'',itens:[],arquivos:[],aliases:null};
   nfAddItem();nfRender();
   _supabase.from('compras_aliases').select('fornecedor_id,texto_norm,insumo_id').then(({data})=>{if(_nf)_nf.aliases=data||[];},()=>{});
   document.getElementById('m-nf').classList.remove('hidden');
@@ -1485,7 +1491,7 @@ function _nfLerXml(txt){
   const fo=(_fornecedores||[]).find(f=>_nf.cnpj&&f.cnpj===_nf.cnpj)
     ||(_fornecedores||[]).find(f=>_nfNormNome(f.nome)===_nfNormNome(xNome)||_nfNormNome(f.razao)===_nfNormNome(g(emit,'xNome')));
   _nf.forn=fo?fo.nome:xNome;
-  _nf.frete=Number(g(tot,'vFrete'))||0;_nf.desconto=Number(g(tot,'vDesc'))||0;
+  _nf.frete=Number(g(tot,'vFrete'))||0;_nf.desconto=Number(g(tot,'vDesc'))||0;_nf.totalNota=Number(g(tot,'vNF'))||0;
   const fid=fo?fo.id:null;
   const itens=[];
   Array.from(doc.getElementsByTagName('det')).forEach(det=>{
@@ -1525,7 +1531,7 @@ function _nfDanfe(pages){
     const prox=all.filter(i=>i.pg===pg&&Math.abs(i.y-L.y)<1.5&&i.x>L.x+1).map(i=>i.x).sort((a,b)=>a-b)[0]||L.x+160;
     const c=all.filter(i=>i.pg===pg&&i.y<L.y-1&&i.y>L.y-16&&i.x>=L.x-3&&i.x<prox&&teste(i.s)!=null).sort((a,b)=>b.y-a.y);return c[0]?teste(c[0].s):null;};
   const dt=abaixo(/^DATA DA EMISS/i,0,s=>{const m=String(s).match(/(\d{2})\/(\d{2})\/(\d{4})/);return m?`${m[3]}-${m[2]}-${m[1]}`:null;});if(dt)out.emissao=dt;
-  out.frete=abaixo(/^VALOR DO FRETE/i)||0;out.desconto=abaixo(/^DESCONTO$/i)||0;
+  out.frete=abaixo(/^VALOR DO FRETE/i)||0;out.desconto=abaixo(/^DESCONTO$/i)||0;out.total=abaixo(/^VALOR TOTAL DA NOTA/i)||0;
   // itens: tabela "DADOS DOS PRODUTOS" — colunas pelo cabeçalho de cada página
   pages.forEach((p,pg)=>{
     const hd=p.find(i=>/DESCRI[CÇ][AÃ]O DO PRODUTO|DESCRI[CÇ][AÃ]O DOS? PRODUTOS?|^DESCRI/i.test(i.s)&&p.some(j=>/^QTDE|^QUANT|^QTD/i.test(j.s)&&Math.abs(j.y-i.y)<12)), hq=hd&&p.filter(j=>/^QTDE|^QUANT|^QTD/i.test(j.s)&&Math.abs(j.y-hd.y)<12).sort((a,b)=>a.x-b.x)[0];if(!hq||!hd)return;
@@ -1565,7 +1571,7 @@ async function _nfLerPdf(f){
   if(d.numero)_nf.numero=d.numero;if(d.serie)_nf.serie=d.serie;if(d.chave)_nf.chave=d.chave;if(d.cnpj)_nf.cnpj=d.cnpj;if(d.emissao)_nf.emissao=d.emissao;
   const fo=(_fornecedores||[]).find(x=>d.cnpj&&x.cnpj===d.cnpj)||(_fornecedores||[]).find(x=>d.forn&&(_nfNormNome(x.nome)===_nfNormNome(d.forn)||_nfNormNome(x.razao).startsWith(_nfNormNome(d.forn))));
   if(fo||d.forn)_nf.forn=fo?fo.nome:d.forn;
-  _nf.frete=Number(d.frete)||0;_nf.desconto=Number(d.desconto)||0;
+  _nf.frete=Number(d.frete)||0;_nf.desconto=Number(d.desconto)||0;_nf.totalNota=Number(d.total)||0;
   const fid=fo?fo.id:null;
   const itens=d.itens.map(p=>{
     const an=_nfAliasNorm(p.xProd), al=fid&&(_nf.aliases||[]).find(a=>a.fornecedor_id===fid&&a.texto_norm===an);
@@ -1603,7 +1609,7 @@ function nfVincular(uid,key,silencioso){
   const l=_nfLinhasTodas().find(x=>x.key===key);if(!l)return;
   const cad=(_itens||[]).find(x=>x.id===l.insumo_id);
   if(!cad){toast('O item "'+l.nomeItem+'" da solicitação não está no cadastro.','warning');return;}
-  const q=it.qtd,v=it.vu;_nfAplicarItem(it,cad.nome);it.qtd=q;it.vu=v;it.viaApelido=false;it.vinc=key;
+  const q=it.qtd,v=it.vu;_nfAplicarItem(it,cad.nome);it.qtd=q;it.vu=v;it.viaApelido=false;it.vinc=key;it.avulso=false;it.natTroca=false;it.natId='';it.ccId='';
   _nfAutoAlocar(it,key);
   if(!silencioso)nfRender();
 }
@@ -1655,7 +1661,7 @@ function _nfLinhasTodas(){
 // quanto desta linha os OUTROS itens da nota já pegaram (2 itens da nota podem ir para o mesmo item solicitado)
 function _nfUsado(key,uid){return (_nf&&_nf.itens||[]).filter(x=>x.uid!==uid).reduce((a,x)=>a+(Number(x.aloc&&x.aloc[key])||0),0);}
 function _nfAutoAlocar(it,keyPrim){
-  it.aloc={};let rest=Number(it.qtd)||0;
+  it.aloc={};if(it.avulso)return;let rest=Number(it.qtd)||0;
   const L=_nfLinhasAbertas(it.itemId);if(keyPrim)L.sort((a,b)=>(b.key===keyPrim)-(a.key===keyPrim));
   L.forEach(l=>{const q=Math.min(rest,Math.max(0,l.rest-_nfUsado(l.key,it.uid)));if(q>0){it.aloc[l.key]=q;rest-=q;}});
 }
@@ -1682,85 +1688,121 @@ function _nfTotais(){
   return {prod,final,fator:prod>0?final/prod:1};
 }
 function nfRenderTotais(){
-  const t=_nfTotais();
-  const el=document.getElementById('nf-totais');
-  if(el)el.innerHTML=`Produtos <strong>${_nfBRL(t.prod)}</strong> − desconto ${_nfBRL(_nf.desconto)} + frete ${_nfBRL(_nf.frete)} = <span style="font-size:16px;font-weight:900;color:#15803d;">${_nfBRL(t.final)}</span>${Math.abs(t.fator-1)>1e-6?` <span style="color:#64748b;font-size:11px;">(frete/desconto rateado nos itens: × ${t.fator.toFixed(4)})</span>`:''}`;
+  const t=_nfTotais(), c=document.getElementById('nf-tot-card');
+  if(c){const bate=_nf.totalNota?Math.abs(_nf.totalNota-t.final)<0.02:null;c.style.color=bate===false?'#dc2626':'#15803d';c.textContent=_nfBRL(t.final)+' '+(bate?'✓':bate===false?'≠ '+_nfBRL(_nf.totalNota):'');}
   _nf.itens.forEach(it=>{const v=document.getElementById('nf-vt-'+it.uid);if(v)v.textContent=_nfBRL((Number(it.qtd)||0)*(Number(it.vu)||0));});
 }
 function _nfOptsNat(sel){return '<option value="">Natureza de custo…</option>'+(_naturezas||[]).slice().sort((a,b)=>String(a.codigo).localeCompare(String(b.codigo))).map(n=>`<option value="${n.id}" ${n.id===sel?'selected':''}>${_nfEsc(n.codigo)} - ${_nfEsc(n.nome)}</option>`).join('');}
 function _nfOptsCc(sel){return '<option value="">Centro de custo…</option>'+(_centrosCusto||[]).slice().sort((a,b)=>String(a.codigo).localeCompare(String(b.codigo))).map(n=>`<option value="${n.id}" ${n.id===sel?'selected':''}>${_nfEsc(n.codigo)} - ${_nfEsc(n.nome)}</option>`).join('');}
+/* (24/12) tela simples: uma linha por item da nota · 🔗 escolher na solicitação (modal na frente, em camadas) · natureza e centro de custo à vista */
+function _nfLinhaDe(it){if(!it.itemId)return null;const L=_nfLinhasAbertas(it.itemId);const k=it.vinc&&L.some(l=>l.key===it.vinc)?it.vinc:Object.keys(it.aloc||{}).find(x=>Number(it.aloc[x])>0);return k?L.find(l=>l.key===k)||null:null;}
+function _nfItemOk(it){if(!it.itemId||!(Number(it.qtd)>0))return false;if(_nfSobra(it)>1e-6&&(!it.natId||!it.ccId))return false;return true;}
+const _nfRef=l=>l.tipo==='pedido'?`Sol #${String(l.sol?l.sol.numero:0).padStart(4,'0')} · Ped. #${String(l.pedido.numero||0).padStart(4,'0')}`:`Sol #${String(l.sol.numero||0).padStart(4,'0')} (sem pedido)`;
+function nfSetNatCc(uid,campo,valor){const it=_nf.itens.find(x=>x.uid===uid);if(!it)return;it[campo]=valor;nfRender();}
+function nfTrocarNat(uid){const it=_nf.itens.find(x=>x.uid===uid);if(!it)return;it.natTroca=true;nfRender();}
 function nfRender(){
   const el=document.getElementById('nf-corpo');if(!el||!_nf)return;
-  const dl=`<datalist id="nf-forn-lista">${(_fornecedores||[]).map(f=>`<option value="${_nfEsc(f.nome)}">`).join('')}</datalist>
-    <datalist id="nf-item-lista">${(_itens||[]).filter(i=>i.status!=='inativo').map(i=>`<option value="${_nfEsc(i.nome)}">`).join('')}</datalist>`;
-  const anexo=`<div style="border:2px dashed #94a3b8;border-radius:12px;padding:10px 12px;margin-bottom:12px;background:#f8fafc;display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
-      <label class="btn btn-secondary btn-sm" style="cursor:pointer;">📎 Anexar a nota<input type="file" multiple accept=".xml,.pdf,image/*" style="display:none;" onchange="nfAnexar(this.files);this.value='';"></label>
-      <span style="font-size:12px;color:#475569;"><strong>PDF da nota (DANFE)</strong> ou o <strong>XML</strong> — a nota se preenche sozinha (fornecedor, número, itens, quantidades e preços) e cada item já vem ligado ao item solicitado; confira o 🔗 de cada um. Foto só anexa.</span>
-      ${_nf.arquivos.length?`<div style="width:100%;display:flex;gap:6px;flex-wrap:wrap;">${_nf.arquivos.map((f,ix)=>`<span style="background:#e0f2fe;border-radius:999px;padding:3px 10px;font-size:12px;">${/\.xml$/i.test(f.name||'')?'🧾':'📄'} ${_nfEsc(f.name||'arquivo')} <a href="javascript:void 0" style="color:#dc2626;text-decoration:none;" onclick="nfTirarArquivo(${ix})">✕</a></span>`).join('')}</div>`:''}
-      ${_nf.chave?`<div style="width:100%;font-size:11px;color:#64748b;">Chave: ${_nfEsc(_nf.chave)}${_nf.cnpj?' · CNPJ '+_nfEsc(_nf.cnpj):''}</div>`:''}
+  const T=_nfTotais(), ok=_nf.itens.filter(_nfItemOk).length, n=_nf.itens.length;
+  const bate=_nf.totalNota?Math.abs(_nf.totalNota-T.final)<0.02:null;
+  const card=(rot,html,est)=>`<div style="background:${est||'#f1f5f9'};border-radius:10px;padding:7px 11px;"><div style="font-size:10.5px;color:#64748b;font-weight:800;text-transform:uppercase;letter-spacing:.3px;">${rot}</div>${html}</div>`;
+  const inp=(campo,val,tipo,w)=>`<input ${tipo?`type="${tipo}"`:''} class="form-input" style="padding:4px 8px;font-weight:700;${w?'width:'+w+';':''}" value="${_nfEsc(val)}" onchange="nfSetCab('${campo}',this.value)" ${campo==='forn'?'list="nf-forn-lista"':''}>`;
+  const dl=`<datalist id="nf-forn-lista">${(_fornecedores||[]).map(f=>`<option value="${_nfEsc(f.nome)}">`).join('')}</datalist>`;
+  const anexo=`<div style="border:2px dashed #94a3b8;border-radius:12px;padding:8px 12px;margin-bottom:12px;background:#f8fafc;display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12.5px;color:#475569;">
+      <label class="btn btn-secondary btn-sm" style="cursor:pointer;">📎 Anexar PDF ou XML<input type="file" multiple accept=".xml,.pdf,image/*" style="display:none;" onchange="nfAnexar(this.files);this.value='';"></label>
+      ${_nf.arquivos.length?_nf.arquivos.map((f,ix)=>`<span style="background:#e0f2fe;border-radius:999px;padding:3px 10px;color:#0f2233;">${/\.xml$/i.test(f.name||'')?'🧾':'📄'} ${_nfEsc(f.name||'arquivo')} <a href="javascript:void 0" style="color:#dc2626;text-decoration:none;" onclick="nfTirarArquivo(${ix})">✕</a></span>`).join(''):'<span>o sistema lê a nota e já liga cada item ao que foi solicitado</span>'}
     </div>`;
-  const cab=anexo+`<div style="display:grid;grid-template-columns:2fr 1fr .6fr 1fr 1fr;gap:10px;margin-bottom:10px;">
-      <div class="form-group"><label class="form-label">Fornecedor da nota <span class="req">*</span></label><input class="form-input" list="nf-forn-lista" value="${_nfEsc(_nf.forn)}" onchange="nfSetCab('forn',this.value)" placeholder="Digite ou escolha"></div>
-      <div class="form-group"><label class="form-label">Nº da NF <span class="req">*</span></label><input class="form-input" value="${_nfEsc(_nf.numero)}" onchange="nfSetCab('numero',this.value)"></div>
-      <div class="form-group"><label class="form-label">Série</label><input class="form-input" value="${_nfEsc(_nf.serie)}" onchange="nfSetCab('serie',this.value)"></div>
-      <div class="form-group"><label class="form-label">Emissão</label><input type="date" class="form-input" value="${_nf.emissao}" onchange="nfSetCab('emissao',this.value)"></div>
-      <div class="form-group"><label class="form-label">Chegou em <span class="req">*</span></label><input type="date" class="form-input" value="${_nf.entrada}" onchange="nfSetCab('entrada',this.value)"></div>
+  const cab=`<div style="display:grid;grid-template-columns:1.6fr .9fr .9fr 1fr 1fr;gap:8px;margin-bottom:12px;">
+      ${card('Fornecedor',inp('forn',_nf.forn)+(_nf.cnpj?`<div style="font-size:11px;color:#94a3b8;">CNPJ ${_nfEsc(_nf.cnpj)}</div>`:''))}
+      ${card('NF · série',`<div style="display:flex;gap:6px;">${inp('numero',_nf.numero)}${inp('serie',_nf.serie,'','60px')}</div>`)}
+      ${card('Emissão',inp('emissao',_nf.emissao,'date'))}
+      ${card('Total da nota',`<div id="nf-tot-card" style="font-size:16px;font-weight:900;color:${bate===false?'#dc2626':'#15803d'};padding-top:4px;">${_nfBRL(T.final)} ${bate?'✓':bate===false?'≠ '+_nfBRL(_nf.totalNota):''}</div>`,bate===false?'#fef2f2':'#f0fdf4')}
+      ${card('Chegou em <span style="color:#dc2626">*</span>',inp('entrada',_nf.entrada,'date'))}
     </div>`;
-  const itens=_nf.itens.map((it,n)=>{
-    const linhas=_nfLinhasAbertas(it.itemId);
-    const sobra=_nfSobra(it);
-    const alocTot=Object.values(it.aloc).reduce((a,q)=>a+(Number(q)||0),0);
-    const excesso=alocTot>(Number(it.qtd)||0)+1e-6;
-    const tabLinhas=it.itemId?(linhas.length?`<table style="width:100%;font-size:12px;border-collapse:collapse;margin-top:6px;">
-        <thead><tr style="background:#eef2f6;"><th style="text-align:left;padding:5px 8px;">Vai para</th><th style="text-align:left;padding:5px 8px;">Natureza · centro de custo</th><th style="text-align:right;padding:5px 8px;">Falta receber</th><th style="text-align:right;padding:5px 8px;width:120px;">Desta nota</th></tr></thead>
-        <tbody>${linhas.map(l=>{
-          const nat=l.si?(l.si.natureza||''):'',cc=l.si?(l.si.centro_custo||''):'';
-          const rot=l.tipo==='pedido'?`Pedido #${String(l.pedido.numero||0).padStart(4,'0')} · ${_nfEsc(l.forn||'—')}${l.sol?` · Sol #${String(l.sol.numero||0).padStart(4,'0')}`:''}`:`Solicitação #${String(l.sol.numero||0).padStart(4,'0')} <span style="color:#b45309;">(aprovada, sem pedido — o pedido é criado ao salvar)</span>`;
-          const mesmoForn=l.forn&&_nf.forn&&l.forn.toLowerCase()===_nf.forn.toLowerCase().trim();
-          return `<tr style="border-top:1px solid #eef2f6;${mesmoForn?'background:#f0fdf4;':''}"><td style="padding:5px 8px;">${rot}${l.sol&&l.sol.solicitante?`<div style="color:#94a3b8;font-size:11px;">Solic.: ${_nfEsc(l.sol.solicitante)} · ${_nfEsc(l.data||'')}</div>`:''}</td>
-            <td style="padding:5px 8px;color:#475569;font-size:11px;">${_nfEsc(nat)||'—'}<br>${_nfEsc(cc)||''}</td>
-            <td style="padding:5px 8px;text-align:right;">${qShow(l.rest)} ${_nfEsc(it.un)}</td>
-            <td style="padding:5px 8px;text-align:right;"><input type="number" min="0" step="0.01" class="form-input" style="width:100px;text-align:right;" value="${it.aloc[l.key]||''}" onchange="nfSetAloc('${it.uid}','${l.key}',this.value)"></td></tr>`;
-        }).join('')}</tbody></table>`:`<div style="font-size:12px;color:#94a3b8;margin-top:6px;">Nenhum pedido ou solicitação em aberto para este item — a nota entra como <strong>avulsa</strong>.</div>`):'';
-    const blocoSobra=it.itemId&&sobra>0?`<div style="margin-top:8px;background:#fffbeb;border:1.5px solid #fcd34d;border-radius:10px;padding:8px 10px;">
-        <div style="font-size:12px;font-weight:800;color:#92400e;margin-bottom:6px;">${qShow(sobra)} ${_nfEsc(it.un)} sem pedido/solicitação — diga para onde vai o custo</div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-          <select class="form-input" data-busca onchange="nfSetItem('${it.uid}','natId',this.value)">${_nfOptsNat(it.natId)}</select>
-          <select class="form-input" data-busca onchange="nfSetItem('${it.uid}','ccId',this.value)">${_nfOptsCc(it.ccId)}</select>
-        </div></div>`:'';
-    return `<div style="border:1.5px solid ${excesso?'#fca5a5':'#e2e8f0'};border-radius:12px;padding:10px 12px;margin-bottom:10px;background:#fff;">
-      <div style="display:grid;grid-template-columns:2.4fr .8fr 1fr 1fr auto;gap:8px;align-items:end;">
-        <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:11px;">Item ${n+1} da nota <span class="req">*</span>${it.textoNota?` <span style="font-weight:500;color:#64748b;">— na nota: <strong>${_nfEsc(it.textoNota)}</strong>${it.unNota?' ('+_nfEsc(it.unNota)+')':''}${it.viaApelido?' · ✅ reconhecido':''}</span>`:''}</label><input class="form-input" list="nf-item-lista" value="${_nfEsc(it.nomeBusca||it.nome)}" onchange="nfSetItem('${it.uid}','nome',this.value)" placeholder="Digite o nome do item do cadastro">
-          ${it.nomeBusca&&!it.itemId?'<div style="font-size:11px;color:#dc2626;">Item não encontrado no cadastro — escolha da lista.</div>':''}${!it.nomeBusca&&it.textoNota?'<div style="font-size:11px;color:#b45309;">Escolha qual item do cadastro é este — da próxima vez o sistema reconhece sozinho.</div>':''}</div>
-        <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:11px;">Qtd${it.un?' ('+_nfEsc(it.un)+')':''}</label><input type="number" min="0" step="0.01" class="form-input" value="${it.qtd||''}" onchange="nfSetItem('${it.uid}','qtd',this.value)"></div>
-        <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:11px;">R$ unitário</label><input type="number" min="0" step="0.0001" class="form-input" value="${it.vu||''}" oninput="nfSetItem('${it.uid}','vu',this.value)"></div>
-        <div style="font-size:12px;"><div class="form-label" style="font-size:11px;">Total</div><strong id="nf-vt-${it.uid}" style="color:#15803d;">${_nfBRL((Number(it.qtd)||0)*(Number(it.vu)||0))}</strong></div>
-        <button class="btn btn-ghost btn-sm" style="color:#dc2626;" onclick="nfRemItem('${it.uid}')" title="Tirar este item">✕</button>
-      </div>
-      ${it.textoNota||it.nomeBusca?_nfSelVinc(it):''}
-      ${it.itemId?`<div style="display:flex;gap:14px;align-items:center;margin-top:8px;font-size:12px;flex-wrap:wrap;">
-        <strong>Destino:</strong>
-        <label style="cursor:pointer;"><input type="radio" name="nfd-${it.uid}" ${it.destino==='estoque'?'checked':''} onchange="nfSetItem('${it.uid}','destino','estoque')" ${it.tipo==='epi'?'disabled':''}> 📦 Fica no estoque <span style="color:#94a3b8;">(custo entra na saída)</span></label>
-        <label style="cursor:pointer;"><input type="radio" name="nfd-${it.uid}" ${it.destino==='aplicado'?'checked':''} onchange="nfSetItem('${it.uid}','destino','aplicado')" ${it.tipo==='epi'?'disabled':''}> 🔧 Aplicado direto <span style="color:#94a3b8;">(custo entra hoje, na linha do centro de custo)</span></label>
-        ${excesso?'<span style="color:#dc2626;font-weight:700;">A soma distribuída passa da quantidade da nota.</span>':''}
-      </div>`:''}
-      ${tabLinhas}${blocoSobra}
-    </div>`;
+  const th=t=>`<th style="background:#042D4D;color:#C9FF64;text-align:left;padding:8px 10px;font-size:11px;text-transform:uppercase;letter-spacing:.3px;">${t}</th>`;
+  const rows=_nf.itens.map(it=>{
+    const l=_nfLinhaDe(it), okI=_nfItemOk(it), sobra=it.itemId?_nfSobra(it):0;
+    const nota=it.textoNota?`<div style="font-weight:800;">${_nfEsc(it.textoNota)}</div>`:`<input class="form-input" style="padding:5px 8px;" placeholder="descrição do item da nota" value="${_nfEsc(it.textoNota)}" onchange="nfSetItem('${it.uid}','textoNota',this.value)">`;
+    const dest=it.itemId&&it.tipo!=='epi'?`<a href="javascript:void 0" style="font-size:11px;color:#64748b;text-decoration:none;" title="Trocar destino" onclick="nfSetItem('${it.uid}','destino','${it.destino==='estoque'?'aplicado':'estoque'}')">${it.destino==='estoque'?'📦 fica no estoque':'🔧 aplicado direto'} ⇄</a>`:'';
+    const sol=it.itemId?`<div style="font-weight:800;color:#15803d;">${_nfEsc(it.nome)}</div><div style="font-size:11.5px;color:#94a3b8;">${l?_nfRef(l):'sem solicitação (avulso)'}${l&&Object.keys(it.aloc).filter(k=>Number(it.aloc[k])>0).length>1?' + outra':''} <button class="btn btn-ghost btn-sm" style="padding:1px 8px;font-size:11px;border:1.5px solid #cbd5e1;border-radius:7px;margin-left:4px;" onclick="nfEscolher('${it.uid}')">trocar</button></div>`
+      :`<button class="btn btn-sm" style="background:#042D4D;color:#C9FF64;font-weight:800;" onclick="nfEscolher('${it.uid}')">🔗 Escolher na solicitação</button>`;
+    const natTxt=l&&l.si?`<div style="font-size:12px;font-weight:700;color:#334155;">${_nfEsc(l.si.natureza||'—')}</div><div style="font-size:12px;color:#64748b;">${_nfEsc(l.si.centro_custo||'—')}</div>`:'';
+    const natSel=`<select class="form-input" data-busca style="font-size:12px;padding:4px;margin-bottom:4px;" onchange="nfSetNatCc('${it.uid}','natId',this.value)">${_nfOptsNat(it.natId)}</select><select class="form-input" data-busca style="font-size:12px;padding:4px;" onchange="nfSetNatCc('${it.uid}','ccId',this.value)">${_nfOptsCc(it.ccId)}</select>`;
+    const nat=!it.itemId?'<span style="font-size:12px;color:#94a3b8;">vem do item escolhido</span>'
+      :l&&!it.natTroca&&!it.natId?natTxt+`<a href="javascript:void 0" style="font-size:11px;color:#2563eb;" onclick="nfTrocarNat('${it.uid}')">trocar</a>`
+      :(sobra>1e-6&&l?`<div style="font-size:11px;color:#92400e;font-weight:700;">${qShow(sobra)} ${_nfEsc(it.un)} passa do solicitado — para onde vai o custo:</div>`:'')+natSel;
+    return `<tr style="border-bottom:1px solid #eef2f6;background:${okI?'#fff':'#fffbeb'};">
+      <td style="padding:8px 10px;">${nota}${dest}</td>
+      <td style="padding:8px 6px;text-align:right;white-space:nowrap;"><input type="number" min="0" step="0.01" class="form-input" style="width:70px;text-align:right;padding:4px 6px;" value="${it.qtd||''}" onchange="nfSetItem('${it.uid}','qtd',this.value)"> <span style="font-size:11px;color:#94a3b8;">${_nfEsc((it.unNota||it.un||'').toLowerCase())}</span></td>
+      <td style="padding:8px 6px;text-align:right;"><input type="number" min="0" step="0.0001" class="form-input" style="width:92px;text-align:right;padding:4px 6px;" value="${it.vu||''}" oninput="nfSetItem('${it.uid}','vu',this.value)"><div id="nf-vt-${it.uid}" style="font-size:11px;color:#64748b;">${_nfBRL((Number(it.qtd)||0)*(Number(it.vu)||0))}</div></td>
+      <td style="padding:8px 10px;">${sol}</td>
+      <td style="padding:8px 10px;">${nat}</td>
+      <td style="padding:8px 6px;text-align:center;font-size:18px;">${okI?'✅':'⚠️'}<br><a href="javascript:void 0" style="font-size:11px;color:#dc2626;text-decoration:none;" title="Tirar este item" onclick="nfRemItem('${it.uid}')">✕</a></td></tr>`;
   }).join('');
-  el.innerHTML=dl+cab+`<div style="font-size:13px;font-weight:800;color:#1e3a5f;margin:4px 0 8px;">Itens da nota</div>`+itens+
-    `<button class="btn btn-secondary btn-sm" onclick="nfAddItem();nfRender();">+ Item da nota</button>
-    <div style="display:grid;grid-template-columns:1fr 1fr 3fr;gap:10px;margin-top:12px;align-items:end;">
-      <div class="form-group" style="margin:0;"><label class="form-label">Desconto (R$)</label><input type="number" min="0" step="0.01" class="form-input" value="${_nf.desconto||''}" oninput="nfSetCab('desconto',this.value)"></div>
-      <div class="form-group" style="margin:0;"><label class="form-label">Frete (R$)</label><input type="number" min="0" step="0.01" class="form-input" value="${_nf.frete||''}" oninput="nfSetCab('frete',this.value)"></div>
-      <div class="form-group" style="margin:0;"><label class="form-label">Observação</label><input class="form-input" value="${_nfEsc(_nf.obs)}" onchange="nfSetCab('obs',this.value)"></div>
+  el.innerHTML=dl+anexo+cab+`<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:13px;"><thead><tr>${th('Na nota')}${th('Qtd')}${th('Valor')}${th('🔗 Item solicitado')}${th('Natureza · centro de custo')}${th('')}</tr></thead><tbody>${rows}</tbody></table></div>
+    <div style="display:flex;gap:10px;align-items:center;margin-top:8px;flex-wrap:wrap;">
+      <button class="btn btn-secondary btn-sm" onclick="nfAddItem();nfRender();">+ Item da nota</button>
+      <span style="font-size:12px;color:#64748b;">Desconto</span><input type="number" min="0" step="0.01" class="form-input" style="width:90px;padding:4px 6px;" value="${_nf.desconto||''}" oninput="nfSetCab('desconto',this.value)">
+      <span style="font-size:12px;color:#64748b;">Frete</span><input type="number" min="0" step="0.01" class="form-input" style="width:90px;padding:4px 6px;" value="${_nf.frete||''}" oninput="nfSetCab('frete',this.value)">
+      <input class="form-input" style="flex:1;min-width:160px;padding:4px 8px;" placeholder="Observação" value="${_nfEsc(_nf.obs)}" onchange="nfSetCab('obs',this.value)">
     </div>
-    <div id="nf-totais" style="margin-top:12px;padding:10px 12px;background:#f0fdf4;border:1.5px solid #86efac;border-radius:10px;font-size:13px;"></div>
-    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+    <div style="display:flex;align-items:center;gap:12px;margin-top:14px;padding-top:12px;border-top:1px solid #e2e8f0;">
+      <strong style="font-size:15px;">${ok} de ${n} vinculados</strong>
+      <div style="flex:0 0 200px;height:8px;background:#e2e8f0;border-radius:99px;overflow:hidden;"><i style="display:block;height:100%;width:${n?Math.round(ok/n*100):0}%;background:#16a34a;"></i></div>
+      ${ok<n?`<span style="font-size:12px;color:#92400e;">faltam ${n-ok} ⚠️</span>`:''}<span style="flex:1"></span><span id="nf-totais" style="display:none"></span>
       <button class="btn btn-secondary" onclick="closeModal('m-nf')">Cancelar</button>
-      <button class="btn btn-primary" id="nf-btn-salvar" style="background:#16a34a;" onclick="nfSalvar()">✅ Lançar nota</button>
+      <button class="btn btn-primary" id="nf-btn-salvar" style="background:#16a34a;${ok<n?'opacity:.45;':''}" onclick="nfSalvar()">✅ Lançar nota</button>
     </div>`;
   el.querySelectorAll('select[data-busca]').forEach(selBusca);
-  nfRenderTotais();
+}
+/* ── modal 🔗 escolher: 1) de qual solicitação é → 2) qual item dela (sempre na frente do modal da nota) ── */
+let _nfEsc1=null;
+function nfEscolher(uid){_nfEsc1={uid,grupo:null};_nfEscRender();document.getElementById('m-nf-vinc').classList.remove('hidden');}
+function _nfGrupos(it){
+  const fn=_nfNormNome(_nf.forn), G={};
+  _nfLinhasTodas().forEach(l=>{const gk=l.tipo==='pedido'?'p:'+l.pedido.id:'s:'+l.sol.id;const g=G[gk]=G[gk]||{gk,l0:l,linhas:[],forn:l.forn,mesmo:!!(fn&&_nfNormNome(l.forn)===fn),score:0};
+    g.linhas.push(l);g.score=Math.max(g.score,_nfScore(it.textoNota||it.nomeBusca,l.nomeItem));});
+  return Object.values(G).sort((a,b)=>b.mesmo-a.mesmo||b.score-a.score||String(b.l0.data).localeCompare(String(a.l0.data)));
+}
+function _nfEscRender(){
+  const S=_nfEsc1, it=_nf.itens.find(x=>x.uid===S.uid);if(!it)return;
+  const tit=document.getElementById('nfv-tit'), corpo=document.getElementById('nfv-corpo'), volta=document.getElementById('nfv-voltar');
+  const ctx=`<div style="background:#fffbeb;border:1.5px solid #fcd34d;border-radius:10px;padding:9px 12px;font-size:13.5px;margin-bottom:12px;">Item da nota: <b>${_nfEsc(it.textoNota||it.nomeBusca||'(sem descrição)')}</b> · ${qShow(it.qtd||0)} ${_nfEsc((it.unNota||it.un||'').toLowerCase())} · ${_nfBRL((Number(it.qtd)||0)*(Number(it.vu)||0))}</div>`;
+  const pe=`<div style="display:flex;gap:8px;align-items:center;justify-content:flex-end;margin-top:14px;padding-top:12px;border-top:1px solid #e2e8f0;flex-wrap:wrap;">
+      <span style="font-size:12px;color:#64748b;">Não tem solicitação?</span>
+      <input class="form-input" id="nfv-avulso" list="nfv-itens" style="width:260px;padding:6px 8px;" placeholder="qual item do cadastro é" value="${_nfEsc(it.itemId&&!_nfLinhaDe(it)?it.nome:'')}">
+      <datalist id="nfv-itens">${(_itens||[]).filter(i=>i.status!=='inativo').map(i=>`<option value="${_nfEsc(i.nome)}">`).join('')}</datalist>
+      <button class="btn btn-secondary btn-sm" onclick="nfAvulso()">Sem solicitação (avulso)</button></div>`;
+  if(!S.grupo){
+    tit.textContent='🔗 De qual solicitação é?';volta.style.display='none';
+    const G=_nfGrupos(it);
+    corpo.innerHTML=ctx+(G.map(g=>{const l=g.l0,falta=g.linhas.filter(x=>x.rest-_nfUsado(x.key,it.uid)>1e-6).length;
+      return `<div onclick="_nfEsc1.grupo='${g.gk}';_nfEscRender()" style="cursor:pointer;display:flex;align-items:center;gap:10px;border:1.5px solid ${g.mesmo?'#16a34a':'#e2e8f0'};background:${g.mesmo?'#f0fdf4':'#fff'};border-radius:12px;padding:10px 14px;margin-bottom:8px;">
+        <div style="flex:1"><div style="font-weight:800;font-size:15px;">${l.sol?'Sol #'+String(l.sol.numero||0).padStart(4,'0'):''}${l.tipo==='pedido'?' · Pedido #'+String(l.pedido.numero||0).padStart(4,'0')+' · '+_nfEsc(l.forn||'—'):' · aprovada, sem pedido'}</div>
+        <div style="font-size:12px;color:#64748b;">${_nfEsc((l.sol&&l.sol.solicitante)||'')} · ${_nfEsc(String(l.data||'').slice(0,10).split('-').reverse().join('/'))} · ${g.linhas.length} ite${g.linhas.length>1?'ns':'m'} em aberto${falta<g.linhas.length?' · '+falta+' com saldo':''}</div></div>
+        <b style="color:#15803d;font-size:13px;">${g.mesmo?'★ mesmo fornecedor da nota':''}</b><span style="font-size:20px;color:#94a3b8;">›</span></div>`;}).join('')||'<div style="color:#94a3b8;padding:14px;">Nenhuma solicitação ou pedido em aberto.</div>')+pe;
+  }else{
+    const g=_nfGrupos(it).find(x=>x.gk===S.grupo);if(!g){S.grupo=null;return _nfEscRender();}
+    const l0=g.l0, sol=l0.sol;
+    tit.textContent=(sol?'Sol #'+String(sol.numero||0).padStart(4,'0'):'Pedido #'+String(l0.pedido.numero||0).padStart(4,'0'))+(l0.forn?' · '+l0.forn:'');volta.style.display='';
+    const c2=(r,v)=>`<div style="background:#f1f5f9;border-radius:10px;padding:6px 10px;"><div style="font-size:10.5px;color:#64748b;font-weight:800;text-transform:uppercase;">${r}</div><b style="font-size:13px;">${v}</b></div>`;
+    // todos os itens da solicitação/pedido (os sem saldo aparecem apagados)
+    const base=l0.tipo==='pedido'?(l0.pedido.itens||[]).map((i,idx)=>({nome:i.nome,pediu:Number(i.qtd)||0,key:'p:'+l0.pedido.id+':'+idx})):(sol.itens||[]).map((i,idx)=>({nome:i.nome,pediu:Number(i.quantidade!=null?i.quantidade:i.qtd)||0,key:'s:'+sol.id+':'+idx}));
+    const sc=base.map(b=>({...b,l:g.linhas.find(x=>x.key===b.key),s:_nfScore(it.textoNota||it.nomeBusca,b.nome)}));const melhor=sc.filter(x=>x.l&&x.l.rest-_nfUsado(x.key,it.uid)>1e-6).sort((a,b)=>b.s-a.s)[0];
+    corpo.innerHTML=ctx+`<div style="display:grid;grid-template-columns:repeat(${l0.tipo==='pedido'?5:4},1fr);gap:8px;margin-bottom:12px;">${sol?c2('Solicitação','#'+String(sol.numero||0).padStart(4,'0')):''}${l0.tipo==='pedido'?c2('Pedido','#'+String(l0.pedido.numero||0).padStart(4,'0')+' · '+_nfEsc(l0.forn||'—')):''}${c2('Solicitante',_nfEsc((sol&&sol.solicitante)||'—'))}${c2('Data',_nfEsc(String(l0.data||'').slice(0,10).split('-').reverse().join('/')))}${c2('Centro de custo',_nfEsc((sc.find(x=>x.l&&x.l.si)||{l:{si:{}}}).l.si.centro_custo||'—'))}</div>`+
+      sc.map(x=>{const livre=x.l?Math.max(0,x.l.rest-_nfUsado(x.key,it.uid)):0, ja=x.l?_nfUsado(x.key,it.uid):0, ativo=livre>1e-6, star=melhor&&melhor.key===x.key&&x.s>=0.3;
+        return `<div ${ativo?`onclick="nfVincular('${it.uid}','${x.key}');closeModal('m-nf-vinc')"`:''} style="cursor:${ativo?'pointer':'default'};display:flex;align-items:center;gap:10px;border:1.5px solid ${star?'#16a34a':'#e2e8f0'};background:${star?'#f0fdf4':'#fff'};border-radius:12px;padding:10px 14px;margin-bottom:8px;${ativo?'':'opacity:.5;'}">
+          <div style="flex:1"><div style="font-weight:800;font-size:15px;">${_nfEsc(x.nome)}</div><div style="font-size:12px;color:#64748b;">pediu ${qShow(x.pediu)}${ja?' · '+qShow(ja)+' já nesta nota':''}${x.l?' · falta '+qShow(livre):' · já recebido'}${x.l&&x.l.si&&x.l.si.natureza?' · '+_nfEsc(x.l.si.natureza):''}</div></div>
+          <span style="font-weight:800;font-size:13px;border-radius:9px;padding:7px 12px;${ativo?'background:#C9FF64;color:#042D4D;':'background:#e2e8f0;color:#475569;'}">${ativo?(star?'★ escolher':'escolher'):'completo'}</span></div>`;}).join('')+pe;
+  }
+}
+function nfAvulso(){
+  const it=_nf.itens.find(x=>x.uid===_nfEsc1.uid);if(!it)return;
+  const v=document.getElementById('nfv-avulso').value.trim();
+  if(!v){toast('Escolha qual item do cadastro é (para o estoque/custo).','warning');document.getElementById('nfv-avulso').focus();return;}
+  const q=it.qtd,vu=it.vu;const achou=_nfAplicarItem(it,v);it.qtd=q;it.vu=vu;
+  if(!achou){toast('Item não encontrado no cadastro — escolha da lista.','warning');return;}
+  it.vinc=null;it.aloc={};it.avulso=true;it.viaApelido=false;it.natTroca=true;
+  closeModal('m-nf-vinc');nfRender();
 }
 async function nfSalvar(){
   if(typeof guardAction==='function'&&!guardAction('solicitacoes','edit'))return;
@@ -1769,7 +1811,7 @@ async function nfSalvar(){
   if(!String(N.forn).trim()){toast('Informe o fornecedor da nota.','warning');return;}
   if(!String(N.numero).trim()){toast('Informe o número da NF.','warning');return;}
   if(!itens.length){toast('Informe ao menos um item com quantidade.','warning');return;}
-  if(N.itens.some(it=>(it.nomeBusca||it.nome||it.textoNota)&&!it.itemId)){toast('Tem item da nota sem o item do cadastro escolhido. Escolha da lista.','warning');return;}
+  if(N.itens.some(it=>(it.nomeBusca||it.nome||it.textoNota)&&!it.itemId)){toast('Tem item da nota sem vínculo — use 🔗 Escolher na solicitação (ou avulso).','warning');return;}
   // nota repetida?
   try{
     const{data:ja}=await _supabase.from('nf_entradas').select('id,data_entrada,fornecedor_nome').eq('numero',String(N.numero).trim()).eq('status','lancada');
@@ -1818,7 +1860,8 @@ async function nfSalvar(){
       if(sobra>1e-6)partes.push({l:null,q:sobra});
       for(const pt of partes){
         let nat=null,cc=null;
-        if(pt.l){nat=_nfNatDe(pt.l.si&&pt.l.si.natureza);cc=_nfCcDe(pt.l.si&&pt.l.si.centro_custo);}
+        if(pt.l&&!it.natId&&!it.ccId){nat=_nfNatDe(pt.l.si&&pt.l.si.natureza);cc=_nfCcDe(pt.l.si&&pt.l.si.centro_custo);}
+        else if(pt.l){nat=(_naturezas||[]).find(n=>n.id===it.natId)||_nfNatDe(pt.l.si&&pt.l.si.natureza);cc=(_centrosCusto||[]).find(n=>n.id===it.ccId)||_nfCcDe(pt.l.si&&pt.l.si.centro_custo);}
         else{nat=(_naturezas||[]).find(n=>n.id===it.natId)||null;cc=(_centrosCusto||[]).find(n=>n.id===it.ccId)||null;}
         const destino=it.tipo==='epi'?'estoque':it.destino;
         const{data:ni,error:eNi}=await db(_supabase.from('nf_entrada_itens').insert({nf_id:nfRow.id,item_id:it.itemId,item_tipo:it.tipo,nome:it.nome,unidade:it.un,qtd:pt.q,
