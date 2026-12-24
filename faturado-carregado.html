@@ -220,7 +220,7 @@
 
 const C={ok:'#16a34a',bad:'#ea580c',warn:'#ca8a04',res:'#4f46e5',gray:'#94a3b8',canc:'#64748b'};
 const dot=(k,t)=>`<span class="st"><span class="dot" style="--c:${C[k]}"></span>${t}</span>`;
-const ACOES=[['carregar','🚚 Carregar o que faltou','vai no próximo caminhão'],['cancelar','🧾 Cancelar / corrigir NF','faturamento refaz a NF'],['complementar','➕ NF complementar','carregou mais que faturou'],['bipagem','🔁 Corrigir bipagem','bipado no pedido errado'],['estoque','📦 Ajustar estoque','com justificativa'],['ordem','✏️ Ajustar ordem','ordem estava errada'],['devolucao','↩ Devolução','cliente devolveu'],['outro','💬 Outro','descrever']];
+const ACOES=[['carregar','🚚 Carregar o que faltou','vai no próximo caminhão'],['cancelar','🧾 Cancelar / corrigir NF','faturamento refaz a NF'],['complementar','➕ NF complementar','carregou mais que faturou'],['bipagem','🔁 Corrigir bipagem','bipado no pedido errado'],['estoque','📦 Ajustar estoque','com justificativa'],['ordem','✏️ Ajustar ordem','ordem estava errada'],['devolucao','↩ Devolução','cliente devolveu'],['outro','💬 Outro','descrever'],['justificado','✔ Resolver com justificativa','não há o que corrigir — fecha já']];
 const RESP=['Heliton','Luciano de Brito','Natanael Dantas','Faturamento','Expedição','Almoxarifado'];
 const fmt=(v,d=2)=>v==null||v===''?'—':Number(v).toLocaleString('pt-BR',{maximumFractionDigits:d});
 const dt=s=>s?s.slice(8,10)+'/'+s.slice(5,7):'—', hr=s=>s?s.slice(11,16):'';
@@ -239,7 +239,7 @@ function recalc(){ D.ordens.forEach(o=>{ o.saiu=!!o.saida; o.dia=(o.saida||o.che
  o.nb=nb;o.nw=nw;o.nab=nab;o.nres=nres; o.st=!o.saiu?['gray','Sem saída']:nb?['bad',nb+' divergência'+(nb>1?'s':'')]:nw?['warn','Conferir']:nres?['res','Resolvido']:['ok','OK']; });}
 let tab='res', selO=null, fDia=null, fSt='pend', qO='', fOc='abertas', fTes=null;
 const tons=(fld)=>D.ordens.reduce((s,o)=>s+o.pedidos.reduce((a,p)=>a+p.linhas.reduce((b,l)=>b+(l.kg&&l.fat>0? (l[fld]||0)*l.kg:0),0),0),0)/1000;
-function tabs(){ const pend=D.ordens.filter(o=>o.nb).length, ab=Object.values(OC).filter(x=>x.status!=='resolvida').length, so=D.semord.filter(s=>!s.amostra).length;
+function tabs(){ const pend=D.ordens.filter(o=>o.nb).length, ab=Object.values(OC).filter(x=>x.status!=='resolvida').length, so=D.semord.filter(s=>!s.amostra&&s.linhas.some(l=>!(OC[key('',s.ped,l.prod)]&&OC[key('',s.ped,l.prod)].status==='resolvida'))).length;
  const T=[['res','Resumo',0],['dia','Dia a dia',0],['ord','Ordens',pend],['oc','Ocorrências',ab],['sem','Faturado sem ordem',so],['canc','NF canceladas',CANC.filter(c=>c.sit==='bad').length]];
  document.getElementById('tabs').innerHTML=T.map(([k,t,c])=>`<div class="tab ${tab===k?'on':''}" onclick="tab='${k}';render()">${t}${c?`<span class="cnt r">${c}</span>`:''}</div>`).join(''); }
 function render(){ if(NAV.length) navRender(); tabs(); ({res:vRes,dia:vDia,ord:vOrd,oc:vOc,sem:vSem,canc:vCanc})[tab](document.getElementById('view')); }
@@ -258,7 +258,7 @@ function prodRows(){ const P={}; EDGE=[]; const fp=new Set(); D.ordens.forEach(o
  const GR=(D.granel||[]).filter(g=>(g.dia||'').startsWith(mesR)); if(GR.length){ const x=P['Caulim Granel – Cinza (DSM)']={prod:'Caulim Granel – Cinza (DSM)',fat:0,car:0,val:0,refs:[],granel:true}; GR.forEach(g=>{x.fat+=g.fat||0;x.car+=g.erp||0;x.val+=g.valor||0;x.refs.push(g);}); }
  return Object.values(P).map(x=>{ x.pm=x.fat?x.val/x.fat:0; x.vcar=x.car*x.pm; x.dif=x.fat-x.car; if(x.granel){ x.un='t'; x.g='Granel'; x.fam='Granel'; x.kgu=1000; x.ok=Math.abs(x.dif)<=0.05; x.ndif=x.refs.filter(r=>Math.abs((r.fat||0)-(r.erp||0))>0.05).length; return x; }
   x.un=unid(x.prod); x.g=grupo(x.prod); x.fam=FAB(x.prod)?FAM(x.prod):'Felisbina'; x.kgu=FAB(x.prod)?KGU(x.prod):0;
-  x.ok=Math.abs(x.dif)<=(x.un==='bag'?Math.max(1,x.fat*0.02):0.5); x.ndif=x.refs.filter(r=>{const l=r.l; if(r.amostra) return false; if(l.oc&&l.oc.status==='resolvida') return false; return Math.abs((l.fat||0)-(l.car||0))>(isBag(l.prod)?Math.max(1,(l.car||l.fat)*0.05):0.5);}).length; return x; }); }
+  x.ok=Math.abs(x.dif)<=(x.un==='bag'?Math.max(1,x.fat*0.02):0.5); x.ndif=x.refs.filter(r=>{const l=r.l; if(r.amostra) return false; const oc=l.oc||(r.ordem?null:OC[key('',r.ped,l.prod)]); if(oc&&oc.status==='resolvida') return false; return Math.abs((l.fat||0)-(l.car||0))>(isBag(l.prod)?Math.max(1,(l.car||l.fat)*0.05):0.5);}).length; return x; }); }
 
 // ===== modal com navegação em camadas =====
 let NAV=[]; let ZTOP=2000; const frente=id=>{ document.getElementById(id).style.zIndex=++ZTOP; };
@@ -351,12 +351,12 @@ function drill(R,prod){ const x=R.find(r=>r.prod===prod); if(!x) return '';
  const refs=x.refs.slice().sort((a,b)=>{const ba=a.l.av&&a.l.av[0]==='bad'?0:1, bb=b.l.av&&b.l.av[0]==='bad'?0:1; return ba-bb||String(b.dia).localeCompare(String(a.dia));});
  return `<div class="sec"><div class="sech" style="background:#0b4a7a"><h4>🔎 ${x.prod.replace(' (Felisbina)','')}</h4><span class="sub">carregado ${fmt(x.car)} · faturado ${fmt(x.fat)} ${x.un} · ${x.refs.length} lançamentos</span></div>
  <table class="pt"><thead><tr><th>Data</th><th>Ordem · placa</th><th>Pedido · cliente</th><th>NF · tipo</th><th class="num erp sepl">Carregado</th><th class="num fat sepl">Faturado</th><th class="num sepl">Diferença</th><th>Situação</th><th></th></tr></thead><tbody>
- ${refs.map(r=>{const l=r.l,df=(l.fat||0)-(l.car||0),bad=l.av&&l.av[0]==='bad'&&!(l.oc&&l.oc.status==='resolvida'),s=l.oc&&l.oc.status==='resolvida'?['res','Resolvido']:(l.av||['ok','OK']);
+ ${refs.map(r=>{const l=r.l,df=(l.fat||0)-(l.car||0),oc0=l.oc||(r.ordem?null:OC[key('',r.ped,x.prod)]),bad=l.av&&l.av[0]==='bad'&&!(oc0&&oc0.status==='resolvida'),s=oc0&&oc0.status==='resolvida'?['res','Resolvido']:(l.av||['ok','OK']);
  return `<tr><td>${dt(r.dia)}</td><td>${r.ordem?'<b>'+r.ordem+'</b><div class="sub">'+(r.placa||'')+'</div>':'<span class="sub">sem ordem</span>'}</td><td>${r.ped}<div class="sub">${(r.cli||'').slice(0,28)}</div></td>
- <td><span class="sub">${(l.nfs||[]).join(', ')||'—'}</span><br>${(l.tes||[]).map(t=>`<span class="tag">${t}</span>`).join('')}</td>
+ <td><span class="sub">${(l.nfs||[]).join(', ')||'—'}</span><br>${(l.tes||[]).map(t=>`<span class="tag">${t}</span>`).join('')}${tagVinc(l)}</td>
  <td class="num erp sepl">${fmt(l.car)}</td><td class="num fat sepl">${fmt(l.fat)}</td><td class="num sepl">${bad&&Math.abs(df)>0.5?`<span class="diffcell">${df>0?'+':''}${fmt(df)}</span>`:'<span class="sub">—</span>'}</td>
- <td>${dot(s[0],l.oc&&l.oc.status!=='resolvida'?'Ocorrência aberta':s[1])}</td>
- <td class="num">${r.ordem?`<button class="bt sm" onclick="navPush(vOrdem('${r.ordem}'))">Abrir ordem →</button>`:(bad&&!l.oc?`<button class="bt sm pri" onclick="abrirSem('${r.ped}','${x.prod.replace(/'/g,"\\'")}')">＋ Ocorrência</button>`:'')}</td></tr>`}).join('')}</tbody></table></div>`; }
+ <td>${dot(s[0],oc0&&oc0.status!=='resolvida'?'Ocorrência aberta':s[1])}</td>
+ <td class="num" style="white-space:nowrap">${r.ordem?(bad?botVinc(r.ordem,r.ped,l):'')+`<button class="bt sm" onclick="navPush(vOrdem('${r.ordem}'))">Abrir ordem →</button>`:(bad&&l.sug?`<button class="bt sm pri" onclick="vincular('${l.sug.ordem}','${l.sug.ped}','${r.ped}','${_q(x.prod)}')">🔗 Vincular à ordem ${l.sug.ordem}</button>`:bad&&!OC[key('',r.ped,x.prod)]?`<button class="bt sm pri" onclick="abrirSem('${r.ped}','${_q(x.prod)}')">＋ Ocorrência</button>`:'')}</td></tr>`}).join('')}</tbody></table></div>`; }
 function stDia(L){ const b=L.filter(o=>o.nb).length,w=L.filter(o=>!o.nb&&o.nw).length; return b?['bad','#ea580c',b+' com divergência']:w?['warn','#ca8a04','conferir']:['ok','#16a34a','100%']; }
 function vDia(v){
  const por={}; D.ordens.forEach(o=>{ if(!o.dia) return; const m=o.dia.slice(0,7); (por[m]=por[m]||[]).push(o); });
@@ -399,11 +399,11 @@ function ordemHTML(o){
  <table><thead><tr><th>Produto</th><th>NF · tipo</th><th class="num">Faturado</th><th class="num">Na ordem</th><th class="num">Carregado</th><th class="num">Diferença</th><th>Situação</th><th class="num"></th></tr></thead><tbody>
  ${p.linhas.map(l=>{const df=(l.fat||0)-(l.car||0),k=key(o.ordem,p.ped,l.prod),oc=l.oc,show=Math.abs(df)>0.5&&!isBag(l.prod)&&l.av[0]==='bad'&&!(oc&&oc.status==='resolvida');
  const s=oc&&oc.status==='resolvida'?['res','Resolvido']:l.av;
- return `<tr><td>${l.prod.replace(' (Felisbina)','')}${/Felisbina/.test(l.prod)?' <span class="tag">Felisbina</span>':''}</td>
+ return `<tr><td>${l.prod.replace(' (Felisbina)','')}${/Felisbina/.test(l.prod)?' <span class="tag">Felisbina</span>':''}${tagVinc(l)}</td>
  <td><span class="sub">${(l.nfs||[]).join(', ')||'—'}</span><br>${(l.tes||[]).map(t=>`<span class="tag">${t}</span>`).join('')}</td>
  <td class="num"><b>${fmt(l.fat)}</b>${isBag(l.prod)&&l.fat?'<span class="sub"> t</span>':''}</td><td class="num">${fmt(l.ord)}</td><td class="num">${fmt(l.car)}</td>
  <td class="num">${show?`<span class="diffcell">${df>0?'+':''}${fmt(df)}</span>`:'<span class="sub">—</span>'}</td><td>${dot(s[0],s[1])}</td>
- <td class="num">${l.av[0]==='bad'&&!oc?`<button class="bt sm pri" onclick="abrir('${o.ordem}','${p.ped}','${l.prod.replace(/'/g,"\\'")}')">＋ Ocorrência</button>`:''}</td></tr>
+ <td class="num">${l.av[0]==='bad'&&!oc?botVinc(o.ordem,p.ped,l)+`<button class="bt sm ${l.sug?'':'pri'}" onclick="abrir('${o.ordem}','${p.ped}','${l.prod.replace(/'/g,"\\'")}')">＋ Ocorrência</button>`:''}</td></tr>
  ${oc?`<tr><td colspan="8" style="padding:0;border:0"><div class="ocor ${oc.status==='resolvida'?'res':''}"><b>${ACOES.find(a=>a[0]===oc.acao)[1]}</b><span>👤 ${oc.resp}</span>
  ${dot(oc.status==='resolvida'?'res':oc.status==='andamento'?'warn':'bad',oc.auto?'Fechada sozinha 🤖':{aberta:'Aberta',andamento:'Em andamento',resolvida:'Resolvida'}[oc.status])}<span class="t">${oc.txt}</span>
  ${oc.status!=='resolvida'?`<button class="bt sm" onclick="mudar('${k}','andamento')">▶ Em andamento</button><button class="bt sm go" onclick="mudar('${k}','resolvida')">✔ Marcar resolvida</button>`:''}
@@ -420,11 +420,12 @@ function abrirModalOc(l,o,p,pr,sug){
  frente('mbg'); document.getElementById('mbg').classList.add('on'); }
 function fechar(){document.getElementById('mbg').classList.remove('on')}
 async function salvar(){ const x=window._oc; if(!checkPerm('faturado_carregado','edit')){ toast('Sem permissão.','danger'); return; }
- const row={ordem:x.o||'',pedido:x.p,produto:x.pr,acao:x.acao,responsavel:document.getElementById('oc-r').value,prazo:document.getElementById('oc-pz').value||null,descricao:document.getElementById('oc-t').value||null,status:'aberta',auto:false,
-  historico:[agoraTxt()+' · aberta por '+quem()],criado_por:quem(),atualizado_em:new Date().toISOString()};
+ if(x.acao==='justificado'&&!document.getElementById('oc-t').value.trim()){ toast('Escreva a justificativa na descrição.','warning'); document.getElementById('oc-t').focus(); return; }
+ const row={ordem:x.o||'',pedido:x.p,produto:x.pr,acao:x.acao,responsavel:document.getElementById('oc-r').value,prazo:document.getElementById('oc-pz').value||null,descricao:document.getElementById('oc-t').value||null,status:x.acao==='justificado'?'resolvida':'aberta',auto:false,
+  historico:[agoraTxt()+(x.acao==='justificado'?' · resolvida com justificativa por ':' · aberta por ')+quem()],criado_por:quem(),atualizado_em:new Date().toISOString()};
  const r=await db(_supabase.from('fat_ocorrencias').upsert(row,{onConflict:'ordem,pedido,produto'}).select('id').single(),'abrir ocorrência'); if(r.error) return;
- OC[key(row.ordem,x.p,x.pr)]={id:r.data.id,acao:row.acao,resp:row.responsavel,prazo:row.prazo,status:'aberta',txt:row.descricao||'—',em:agoraTxt().slice(0,5),hist:row.historico};
- fechar(); recalc(); render(); toast('Ocorrência aberta.','success'); }
+ OC[key(row.ordem,x.p,x.pr)]={id:r.data.id,acao:row.acao,resp:row.responsavel,prazo:row.prazo,status:row.status,txt:row.descricao||'—',em:agoraTxt().slice(0,5),hist:row.historico};
+ fechar(); recalc(); render(); toast(row.status==='resolvida'?'Resolvido com justificativa.':'Ocorrência aberta.','success'); }
 async function mudar(k,s){ const oc=OC[k]; if(!checkPerm('faturado_carregado','edit')){ toast('Sem permissão.','danger'); return; }
  const h=[...(oc.hist||[]),agoraTxt()+' · '+(s==='resolvida'?'resolvida':'em andamento')+' por '+quem()];
  const r=await db(_supabase.from('fat_ocorrencias').update({status:s,historico:h,atualizado_em:new Date().toISOString()}).eq('id',oc.id),'atualizar ocorrência'); if(r.error) return;
@@ -441,7 +442,7 @@ function vOc(v){ const L=[]; D.ordens.forEach(o=>o.pedidos.forEach(p=>p.linhas.f
 function vSem(v){ v.innerHTML=`<div class="box">NFs emitidas que <b>não estão em nenhuma ordem</b> do ERP. Amostras despachadas pela portaria são reconhecidas e ficam separadas.</div>
  <div class="card" style="padding:0"><table><thead><tr><th>Emissão</th><th>Pedido</th><th>Cliente</th><th>Produto</th><th>Tipo</th><th class="num">Faturado</th><th>Situação</th><th></th></tr></thead><tbody>
  ${D.semord.slice().sort((a,b)=>a.amostra-b.amostra||b.emissao.localeCompare(a.emissao)).flatMap(s=>s.linhas.map(l=>`<tr><td>${dt(s.emissao)}</td><td><b>${s.ped}</b><div class="sub">NF ${l.nfs.join(', ')}</div></td><td>${s.cli}</td><td>${l.prod.replace(' (Felisbina)','')}</td><td>${(l.tes||[]).map(t=>`<span class="tag">${t}</span>`).join('')}</td><td class="num"><b>${fmt(l.fat)}</b></td>
- <td>${s.amostra?dot('res','Amostra despachada'):dot('bad','Sem ordem no ERP')}</td><td>${s.amostra?'':(OC[key('',s.ped,l.prod)]?dot(OC[key('',s.ped,l.prod)].status==='resolvida'?'res':'bad',{aberta:'Ocorrência aberta',andamento:'Em andamento',resolvida:'Resolvida'}[OC[key('',s.ped,l.prod)].status]):`<button class="bt sm pri" onclick="abrirSem('${s.ped}','${l.prod.replace(/'/g,"\\'")}')">＋ Ocorrência</button>`)}</td></tr>`)).join('')}</tbody></table></div>`; }
+ <td>${s.amostra?dot('res','Amostra despachada'):dot('bad','Sem ordem no ERP')}</td><td style="white-space:nowrap">${s.amostra?'':l.sug&&!OC[key('',s.ped,l.prod)]?`<button class="bt sm pri" onclick="vincular('${l.sug.ordem}','${l.sug.ped}','${s.ped}','${_q(l.prod)}')">🔗 Vincular à ordem ${l.sug.ordem}</button> <button class="bt sm" onclick="abrirSem('${s.ped}','${_q(l.prod)}')">＋ Ocorrência</button>`:(OC[key('',s.ped,l.prod)]?dot(OC[key('',s.ped,l.prod)].status==='resolvida'?'res':'bad',{aberta:'Ocorrência aberta',andamento:'Em andamento',resolvida:'Resolvida'}[OC[key('',s.ped,l.prod)].status]):`<button class="bt sm pri" onclick="abrirSem('${s.ped}','${l.prod.replace(/'/g,"\\'")}')">＋ Ocorrência</button>`)}</td></tr>`)).join('')}</tbody></table></div>`; }
 function vCanc(v){ v.innerHTML=`<div class="box">O sistema guarda cada importação. <b>NF que estava na importação anterior e sumiu</b> é marcada como cancelada. Se entrou uma NF nova para o mesmo pedido, as duas ficam ligadas. Se o produto já tinha sido carregado e não há NF nova, vira pendência.</div>
  <div class="card" style="padding:0"><table><thead><tr><th>NF cancelada</th><th>Pedido · ordem</th><th>Produto</th><th class="num">Qtd</th><th>Emitida</th><th>Sumiu em</th><th>NF substituta</th><th>Situação</th><th></th></tr></thead><tbody>
  ${CANC.map(c=>`<tr><td><b>${c.nf}</b></td><td>${c.ped}<div class="sub">ordem ${c.ordem}</div></td><td>${c.prod}</td><td class="num">${fmt(c.qtd)}</td><td>${c.em}</td><td>${c.sumiu}</td><td>${c.subst||'<span class="sub">nenhuma</span>'}</td>
@@ -452,7 +453,7 @@ function vCanc(v){ v.innerHTML=`<div class="box">O sistema guarda cada importaç
    Faturado = fat_nf_itens (planilha de faturamento do portal importada aqui).
    Carregado = ordens do ERP (romaneios → portaria saída) + bipagem (carregamentos.itens) + DSM (granel).
    Tudo é montado no navegador a cada mês aberto; nada aqui altera estoque, ordem ou NF. */
-let D={ordens:[],semord:[],tes:[],granel:[]}, CANC=[], DEPARA={}, SEMDEPARA=[], IMPORTS=[], ULTIMP=null;
+let D={ordens:[],semord:[],tes:[],granel:[]}, VINCS=[], CANC=[], DEPARA={}, SEMDEPARA=[], IMPORTS=[], ULTIMP=null;
 const OC={};
 const TESG={501:'Venda',504:'Bonificação',509:'Doação',511:'Amostra grátis',512:'Transferência ICMS',523:'Revenda (Felisbina)',524:'Revenda (Felisbina)',566:'Nutrição animal SP',580:'Nutrição animal fora SP',570:'Consumidor final',578:'Topdry'};
 const pedNorm=p=>(String(p||'').toUpperCase().match(/^[A-Z0-9]+/)||[''])[0];
@@ -472,12 +473,14 @@ async function carregarMes(m){
  const iniU=new Date(ini+'T03:00:00Z'), fimU=new Date(new Date(fim+'T03:00:00Z').getTime()+86400e3);
  const iniFat=new Date(new Date(ini).getTime()-5*86400e3).toISOString().slice(0,10);
  // 1) faturamento, de-para, ocorrências, organização, importações
- const [fat,dp,ocs,org,imps]=await Promise.all([
+ const [fat,dp,ocs,org,imps,vincs]=await Promise.all([
   todos(_supabase.from('fat_nf_itens').select('*').gte('emissao',iniFat).lte('emissao',fim)),
   todos(_supabase.from('fat_depara').select('*'),'produto_protheus'),
   todos(_supabase.from('fat_ocorrencias').select('*')),
   todos(_supabase.from('fat_org').select('*'),['tipo','chave']),
-  todos(_supabase.from('fat_importacoes').select('*').order('importado_em',{ascending:false}))]);
+  todos(_supabase.from('fat_importacoes').select('*').order('importado_em',{ascending:false})),
+  todos(_supabase.from('fat_vinculos').select('*'))]);
+ VINCS=vincs;
  DEPARA={}; dp.forEach(x=>DEPARA[x.produto_protheus.trim()]=x); IMPORTS=imps; ULTIMP=imps[0]||null;
  Object.keys(OC).forEach(k=>delete OC[k]);
  ocs.forEach(o=>OC[key(o.ordem||'',o.pedido,o.produto)]={id:o.id,acao:o.acao,resp:o.responsavel,prazo:o.prazo,status:o.status,txt:o.descricao||'—',em:o.criado_em?new Date(o.criado_em).toLocaleDateString('pt-BR').slice(0,5):'',auto:o.auto,hist:o.historico||[]});
@@ -517,6 +520,13 @@ async function carregarMes(m){
   const q=qErp(dpx?dpx.conv:'un',f.qtde); x.q+=q; x.valor+=Number(f.vl_bruto)||0; x.tes.add(TESG[f.tes]||String(f.tes)); x.nfs.add(f.nf+(f.pedido!==f.ped_base?' (bonif.)':''));
   if(f.pedido!==f.ped_base) x.bon+=q;
   if(f.placa&&f.placa!=='---') (FATPLACA[f.ped_base]=FATPLACA[f.ped_base]||new Set()).add(f.placa.trim()); });
+ // 3b) 🔗 vínculos: NF faturada em outro pedido passa a contar na linha da ordem (só conferência)
+ const VINC={}, numsOk=new Set(romOk.map(r=>r.numero));
+ VINCS.forEach(v=>{ const src=FAT[v.pedido_fat]&&FAT[v.pedido_fat][v.produto]; if(!src||!numsOk.has(v.ordem)) return;
+  const T=(FAT[v.pedido_ordem]=FAT[v.pedido_ordem]||{}), x=(T[v.produto]=T[v.produto]||{q:0,nfs:new Set(),tes:new Set(),valor:0,bon:0});
+  x.q+=src.q; x.valor+=src.valor; x.bon+=src.bon; src.tes.forEach(t=>x.tes.add(t)); src.nfs.forEach(n=>x.nfs.add(n+' · ped. '+v.pedido_fat));
+  (FATPLACA[v.pedido_fat]||new Set()).forEach(pl=>(FATPLACA[v.pedido_ordem]=FATPLACA[v.pedido_ordem]||new Set()).add(pl));
+  delete FAT[v.pedido_fat][v.produto]; if(!Object.keys(FAT[v.pedido_fat]).length) delete FAT[v.pedido_fat]; VINC[v.pedido_ordem+'|'+v.produto]=v; });
  // 4) ordens
  const portBy={}; PORT.forEach(p=>portBy[p.id]=p);
  const ord=[], usados=new Set();
@@ -529,11 +539,11 @@ async function carregarMes(m){
   const nfa=[...new Set(nfsP.filter(n=>n.portaria_id===r.portaria_id).map(n=>nfNorm(n.numero)))];
   ord.push({ordem:r.numero,placa:p.placa||r.placa,saida:locStr(p.hora_saida),chegada:locStr(p.hora_chegada),peso:p.peso_liquido,nf_anexadas:nfa,
    fatplaca:[...new Set(Object.keys(peds).flatMap(pd=>[...(FATPLACA[pd]||[])]))],
-   pedidos:Object.entries(peds).map(([pd,P])=>({ped:pd,cli:P.cli||'',linhas:Object.entries(P.l).map(([pr,l])=>({prod:pr,...l,kg:kgDe(pr),tes:l.tes||[],valor:l.valor||0}))}))}); });
+   pedidos:Object.entries(peds).map(([pd,P])=>({ped:pd,cli:P.cli||'',linhas:Object.entries(P.l).map(([pr,l])=>({prod:pr,...l,kg:kgDe(pr),tes:l.tes||[],valor:l.valor||0,vinc:VINC[pd+'|'+pr]||null}))}))}); });
  // 5) faturado sem ordem
  const semord=[];
  Object.entries(FAT).forEach(([pd,prods])=>{ if(usados.has(pd)) return; const fs=fatAtivos.filter(f=>f.ped_base===pd);
-  semord.push({ped:pd,cli:(fs[0]?.cliente||'').replace(/^\d+-/,'').trim().slice(0,40),emissao:fs.map(f=>f.emissao).sort()[0]||ini,placa:[...(FATPLACA[pd]||[])],amostra:amoPeds.has(pd),
+  semord.push({ped:pd,cnpj:fs[0]?.cnpj||'',cli:(fs[0]?.cliente||'').replace(/^\d+-/,'').trim().slice(0,40),emissao:fs.map(f=>f.emissao).sort()[0]||ini,placa:[...(FATPLACA[pd]||[])],amostra:amoPeds.has(pd),
    linhas:Object.entries(prods).map(([pr,x])=>({prod:pr,fat:+x.q.toFixed(2),nfs:[...x.nfs].sort(),tes:[...x.tes],valor:x.valor}))}); });
  // 6) granel DSM
  const dsmBy={}; dsm.filter(x=>!x.cancelado_em&&x.nf_numero).forEach(x=>dsmBy[nfNorm(x.nf_numero)]=Number(x.nf_quantidade)||null);
@@ -547,7 +557,7 @@ async function carregarMes(m){
  canc.forEach(f=>{ const c=cg[f.nf]=cg[f.nf]||{nf:f.nf,ped:f.ped_base,prod:(DEPARA[(f.produto||'').trim()]||{}).produto_erp||f.produto,qtd:0,em:dt(f.emissao),sumiu:new Date(f.cancelada_em).toLocaleDateString('pt-BR').slice(0,5)}; c.qtd+=Number(f.qtde)||0; });
  CANC=Object.values(cg).map(c=>{ const sub=fatAtivos.filter(f=>f.ped_base===c.ped&&f.nf!==c.nf); const o=ord.find(o=>o.pedidos.some(p=>p.ped===c.ped));
   return {...c,ordem:o?o.ordem:'—',subst:sub.length?[...new Set(sub.map(f=>f.nf))].join(', '):null,sit:sub.length||!o?'ok':'bad'}; });
- recalc(); D.ordens.sort((a,b)=>(b.saida||b.chegada||'').localeCompare(a.saida||a.chegada||''));
+ recalc(); sugerirVinculos(); D.ordens.sort((a,b)=>(b.saida||b.chegada||'').localeCompare(a.saida||a.chegada||''));
  await autoFechar();
  cab();
 }
@@ -560,6 +570,29 @@ async function autoFechar(){ const ups=[];
 function cab(){ const [y,mm]=mesR.split('-'); document.getElementById('fc-tit').textContent='Conferência de '+MESES[+mm].toLowerCase()+'/'+y;
  document.getElementById('fc-sync').innerHTML=ULTIMP?`<span class="dot" style="--c:#16a34a"></span>Última importação ${new Date(ULTIMP.importado_em).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})} · ${fmt(ULTIMP.linhas,0)} linhas · ${ULTIMP.importado_por||''}`:'<span class="dot" style="--c:#dc2626"></span>Nenhum faturamento importado ainda'; }
 async function trocarMes(m){ mesR=m; famF=null; try{ await carregarMes(m); }catch(e){ console.error(e); document.getElementById('view').innerHTML='<div class="card" style="color:var(--bad)">Erro ao carregar: '+(e.message||e)+'</div>'; return; } render(); }
+
+/* ─── 🔗 vincular: mesma carga, NF saiu em outro pedido (só conferência — não mexe em estoque, ordem, bipagem nem NF) ─── */
+const _nCli=t=>String(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/[^A-Z0-9 ]/g,' ').split(/\s+/).filter(w=>w.length>2&&!['LTDA','COMERCIO','INDUSTRIA','DE','DA','DO','E'].includes(w));
+const _mesmoCli=(a,b)=>{ const A=_nCli(a), B=new Set(_nCli(b)); return A.length&&A.slice(0,2).some(w=>B.has(w)); };
+function sugerirVinculos(){ D.semord.forEach(s=>s.linhas.forEach(l=>{ l.sug=null; }));
+ D.ordens.forEach(o=>o.pedidos.forEach(p=>p.linhas.forEach(l=>{ l.sug=null; if(l.vinc||!(l.car>0)||l.fat>0) return;
+  const tol=isBag(l.prod)?Math.max(1,l.car*0.05):0.5, dia=o.dia||'';
+  const c=D.semord.filter(s=>!s.amostra&&_mesmoCli(p.cli,s.cli)&&Math.abs(new Date(s.emissao)-new Date(dia||s.emissao))<=4*86400e3)
+   .flatMap(s=>s.linhas.filter(x=>x.prod===l.prod&&!x.sug&&Math.abs(x.fat-l.car)<=tol).map(x=>({s,x})));
+  if(c.length===1){ l.sug={ped:c[0].s.ped,fat:c[0].x.fat,nfs:c[0].x.nfs}; c[0].x.sug={ordem:o.ordem,ped:p.ped}; } }))); }
+async function vincular(ordem,pedOrd,pedFat,prod){ if(!checkPerm('faturado_carregado','edit')){ toast('Sem permissão.','danger'); return; }
+ if(!(await erpConfirm(`Juntar a NF do pedido ${pedFat} com a ordem ${ordem} (pedido ${pedOrd})?\n\n${prod.replace(' (Felisbina)','')}\n\nSó muda a conferência: não mexe em estoque, ordem, bipagem nem NF.`,{titulo:'🔗 Vincular',ok:'Vincular'}))) return;
+ const r=await db(_supabase.from('fat_vinculos').insert({ordem,pedido_ordem:pedOrd,pedido_fat:pedFat,produto:prod,criado_por:quem()}),'vincular'); if(r.error) return;
+ await addLog('VINCULAR','FATURADO_CARREGADO',ordem,`NF do pedido ${pedFat} vinculada à ordem ${ordem}/${pedOrd} · ${prod}`);
+ toast('🔗 Vinculado — agora contam juntos.','success'); await trocarMes(mesR); }
+async function desvincular(id){ const v=VINCS.find(x=>x.id===id); if(!v) return; if(!checkPerm('faturado_carregado','edit')){ toast('Sem permissão.','danger'); return; }
+ if(!(await erpConfirm(`Desfazer o vínculo do pedido ${v.pedido_fat} com a ordem ${v.ordem}?`,{titulo:'Desfazer vínculo',ok:'Desfazer'}))) return;
+ const r=await db(_supabase.from('fat_vinculos').delete().eq('id',id),'desfazer vínculo'); if(r.error) return;
+ await addLog('DESVINCULAR','FATURADO_CARREGADO',v.ordem,`Vínculo desfeito: pedido ${v.pedido_fat} × ordem ${v.ordem}/${v.pedido_ordem} · ${v.produto}`);
+ toast('Vínculo desfeito.','success'); await trocarMes(mesR); }
+const _q=t=>String(t).replace(/'/g,"\\'");
+function botVinc(o,p,l){ return l.sug?`<button class="bt sm pri" onclick="event.stopPropagation();vincular('${o}','${p}','${l.sug.ped}','${_q(l.prod)}')">🔗 Vincular ao ${l.sug.ped}</button>`:''; }
+function tagVinc(l){ return l.vinc?`<div class="sub" style="margin-top:4px">🔗 NF no pedido <b>${l.vinc.pedido_fat}</b> · ${l.vinc.criado_por||''} <a href="#" onclick="event.preventDefault();event.stopPropagation();desvincular('${l.vinc.id}')" style="color:var(--bad)">desfazer</a></div>`:''; }
 
 /* ─── importar planilha do portal ─── */
 function carregarScript(src){return new Promise((ok,err)=>{if([...document.scripts].some(x=>x.src===src))return ok();const x=document.createElement('script');x.src=src;x.onload=ok;x.onerror=()=>err(new Error('Não carregou '+src));document.head.appendChild(x);});}
