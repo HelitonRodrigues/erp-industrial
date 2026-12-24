@@ -68,6 +68,7 @@ const MODULO_MAP = [
   { id:'expedicao',      page:'expedicao.html',       label:'Expedição',            group:'logistica',    icon:'🚛' },
   { id:'carregamento',   page:'carregamento.html',    label:'Carregamento',         group:'logistica',    icon:'📦' },
   { id:'programacao_cargas', page:'programacao-cargas.html', label:'Programação de Cargas', group:'logistica', icon:'🗓️' },
+  { id:'faturado_carregado', page:'faturado-carregado.html', label:'Faturado × Carregado', group:'logistica', icon:'✅' },
   // SEGURANÇA
   { id:'epi',            page:'epi.html',             label:'EPI',                  group:'seguranca',    icon:'🦺' },
   // RH
