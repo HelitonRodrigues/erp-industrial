@@ -1391,3 +1391,4 @@ Confere o FATURADO (Protheus) com o CARREGADO (ERP). Só leitura do resto do ERP
 - 24/12/2026 Regra de tela nº 9 (Protocolo): modal sempre abre na frente do que já está aberto; drill-down em camadas no mesmo modal (prévia Faturado × Carregado v6).
 - 24/12/2026 Novo módulo Faturado × Carregado (faturado-carregado.html, logística ✅, migração 221: fat_importacoes, fat_nf_itens, fat_depara (47 ligações), fat_ocorrencias, fat_org). Import da planilha do portal, NF cancelada por sumiço, de-para, ocorrências persistentes com fechamento automático.
 - 24/12/2026 faturado-carregado.html — erro "column fat_depara.id does not exist": selectTodos desempata por id; fat_depara (pk produto_protheus) e fat_org (pk tipo,chave) agora passam o desempate certo.
+- 24/12/2026 faturado-carregado.html — sidebar não aparecia (faltava carregar partials/sidebar.html); KPI Faturado mostra nº de NFs do mês.
