@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ERP Industrial — Faturado × Carregado</title>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="js/supabase.js"></script>
+<script src="js/utils.js"></script>
+<style>
+/* ═══════════════════════════════════════════════════════════════════
+   FATURADO × CARREGADO (24/12/2026) — confere o faturamento do Protheus (planilha do portal,
+   importada aqui → fat_nf_itens) com o que o ERP carregou (ordens, bipagem, portaria, DSM).
+   Resumo por produto (ERP × Protheus lado a lado) e por embalagem, mês a mês; dia a dia (mês → calendário
+   → dia → ordem); ordens com os pedidos dentro; ocorrências com ação/responsável/prazo (fecham sozinhas
+   quando a importação seguinte mostra que bate); NF cancelada = some da importação seguinte.
+   Regra nº 9: modal novo sempre na frente (frente(id)); drill em camadas no mesmo modal.
+   Todo o CSS fica dentro de .fc para não mexer no resto do ERP.
+   ═══════════════════════════════════════════════════════════════════ */
+.fc{--pri:#042D4D;--acc:#C9FF64;--ink:#0f2233;--ink2:#4b5b6b;--ink3:#8a97a5;--line:#dfe6ee;--bg:#e9eff5;--card:#fff;
+--ok:#15803d;--okbg:#effaf2;--bad:#c2410c;--badbg:#fff4ed;--warn:#a16207;--warnbg:#fefbea;--info:#1d4ed8;--infobg:#f0f5ff}
+.fc *{box-sizing:border-box}
+.fc{margin:0;font-family:"Plus Jakarta Sans","Segoe UI",Arial,sans-serif;color:var(--ink);background:var(--bg);font-size:15px;line-height:1.45}
+.fc .app{display:flex;min-height:100vh}
+.fc .side{width:220px;background:var(--pri);color:#cfe0ee;padding:18px 12px;flex-shrink:0}
+.fc .logo{display:flex;gap:10px;align-items:center;margin-bottom:24px}
+.fc .logo i{width:40px;height:40px;border-radius:11px;background:var(--acc);display:flex;align-items:center;justify-content:center;font-style:normal;font-size:20px}
+.fc .logo b{color:#fff;display:block}
+.fc .logo small{color:#9fb6c9}
+.fc .grp{font-size:11px;letter-spacing:.12em;color:#7f9bb3;margin:18px 10px 6px;font-weight:700}
+.fc .it{padding:10px 12px;border-radius:10px;margin:2px 0}
+.fc .it.on{background:var(--acc);color:var(--pri);font-weight:800}
+.fc .main{flex:1;min-width:0}
+.fc .top{background:#f7fafc;border-bottom:1px solid var(--line);padding:16px 28px;display:flex;align-items:center;gap:14px}
+.fc .top h1{font-size:16px;margin:0;letter-spacing:.03em}
+.fc .sp{flex:1}
+.fc .sync{font-size:13px;color:var(--ink2);display:flex;align-items:center;gap:8px}
+.fc .dot{width:9px;height:9px;border-radius:50%;display:inline-block;background:var(--c,#94a3b8);flex-shrink:0}
+.fc .wrap{padding:22px 28px;max-width:1500px}
+.fc .head{display:flex;align-items:center;gap:12px;margin-bottom:16px;flex-wrap:wrap}
+.fc .head h2{margin:0;font-size:24px}
+.fc .bt{display:inline-flex;align-items:center;gap:8px;white-space:nowrap;min-height:42px;padding:0 18px;border-radius:11px;font:700 14.5px inherit;font-family:inherit;cursor:pointer;border:1px solid #cfd8e1;background:#fff;color:var(--ink);box-shadow:0 1px 0 rgba(15,34,51,.06),0 1px 3px rgba(15,34,51,.06);transition:.15s}
+.fc .bt:hover{border-color:#9fb0c0;background:#f8fafc;transform:translateY(-1px)}
+.fc .bt:active{transform:none}
+.fc .bt.pri{background:var(--pri);color:#fff;border-color:var(--pri)}
+.fc .bt.pri:hover{background:#0a3d66}
+.fc .bt.go{background:var(--ok);color:#fff;border-color:var(--ok)}
+.fc .bt.go:hover{background:#166534}
+.fc .bt.sm{min-height:36px;padding:0 14px;font-size:13.5px}
+.fc .bt .ic{font-size:16px}
+.fc .tabs{display:flex;gap:4px;margin-bottom:20px;flex-wrap:wrap;background:#fff;border:1px solid var(--line);border-radius:14px;padding:6px}
+.fc .tab{padding:10px 18px;font-weight:700;cursor:pointer;color:var(--ink2);border-radius:10px;font-size:15px;display:flex;align-items:center;gap:8px}
+.fc .tab:hover{background:#f1f5f9;color:var(--ink)}
+.fc .tab.on{background:var(--pri);color:#fff}
+.fc .tab.on .cnt{background:#C9FF64;color:#042D4D}
+.fc .cnt{background:#eef2f6;color:var(--ink2);border-radius:20px;padding:1px 9px;font-size:12.5px;font-weight:800}
+.fc .cnt.r{background:var(--badbg);color:var(--bad)}
+.fc .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px;box-shadow:0 1px 2px rgba(15,34,51,.04)}
+.fc .sec{border-radius:16px;overflow:hidden;border:1px solid var(--line);background:#fff;box-shadow:0 1px 2px rgba(15,34,51,.05)}
+.fc .sech{background:#042D4D;color:#fff;padding:14px 20px;display:flex;align-items:center;gap:12px}
+.fc .sech h4{margin:0;color:#fff;font-size:16px}
+.fc .sech .sub{color:#a9c1d6}
+.fc .pt th{background:#f3f6f9;color:var(--ink2)}
+.fc .pt th.erp{background:#e6effa;color:#1e3a8a;border-bottom:2px solid #93b4ea}
+.fc .pt th.fat{background:#e7f6ec;color:#14532d;border-bottom:2px solid #8fd1a6}
+.fc .pt th.g{font-size:12.5px;letter-spacing:.06em;text-align:center}
+.fc .pt td.erp{background:#f6f9fe}
+.fc .pt td.fat{background:#f5fbf7}
+.fc .pt td.sepl{border-left:2px solid #dfe6ee}
+.fc .pt tr.pr{cursor:pointer}
+.fc .pt tr.pr:hover td{background:#fffbe8}
+.fc .pt tr.sel td{background:#fff6cc!important}
+.fc .pt tr.tot td{font-weight:800;background:#eef2f6!important;border-top:2px solid #cfd8e1}
+.fc .orgwrap{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.fc .ofam{background:#fff;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.fc .ofam.over{outline:3px dashed #3b82f6}
+.fc .ofam.drag{opacity:.5}
+.fc .ofh{background:#0b4a7a;color:#fff;padding:8px 10px;display:flex;align-items:center;gap:8px;cursor:grab}
+.fc .ofh input{background:transparent;border:1px solid transparent;color:#fff;font:800 15px inherit;font-family:inherit;border-radius:7px;padding:4px 6px;flex:1;min-width:0}
+.fc .ofh input:hover, .fc .ofh input:focus{border-color:#7fa6c9;background:#0d3a5e;outline:none}
+.fc .olist{padding:6px}
+.fc .oprod{display:flex;gap:8px;align-items:center;padding:9px 10px;border:1px solid #eef2f6;border-radius:10px;margin:4px 0;background:#fafbfc;cursor:grab;font-size:14px}
+.fc .oprod:hover{border-color:#9fb0c0;background:#fff}
+.fc .oprod.over{border-top:3px solid #3b82f6}
+.fc .oprod.drag{opacity:.4}
+.fc .hand{color:#94a3b8;font-size:16px;cursor:grab;user-select:none}
+.fc .ofh .hand{color:#a9c1d6}
+.fc .pt tr.sgrp td{background:#fbfcfd;color:#0b4a7a;font-weight:800;font-size:13px;padding:8px 12px 6px 16px;border-bottom:1px dashed #dfe6ee}
+.fc .pt tr.grp td{background:#f8fafc;color:var(--ink2);font-weight:800;font-size:12.5px;letter-spacing:.06em;text-transform:uppercase}
+.fc .drill{margin-top:16px}
+.fc .fam{padding:14px 16px;transition:.15s}
+.fc .fam:hover{box-shadow:0 6px 16px rgba(15,34,51,.08)}
+.fc .fam.on{outline:3px solid #042D4D}
+.fc .fg{display:grid;grid-template-columns:auto 1fr auto;gap:4px 8px;align-items:baseline;margin-top:10px;font-size:13.5px}
+.fc .fg b{font-size:18px;text-align:right;white-space:nowrap}
+.fc .fg b small{font-size:12px;color:var(--ink3);font-weight:600}
+.fc .fg i{font-style:normal;color:var(--ink3);font-size:12px;text-align:right;min-width:52px}
+.fc .erpc{color:#1d4ed8;font-weight:700;white-space:nowrap}
+.fc .fatc{color:#15803d;font-weight:700;white-space:nowrap}
+.fc .grid{display:grid;gap:14px}
+.fc .g4{grid-template-columns:repeat(4,1fr)}
+.fc .g2{grid-template-columns:1.4fr 1fr}
+.fc .kpi small{display:block;font-size:13px;color:var(--ink2);font-weight:700}
+.fc .kpi b{display:block;font-size:30px;margin:4px 0 2px;letter-spacing:-.5px}
+.fc .kpi span{font-size:13px;color:var(--ink3)}
+.fc .kpi .bar{height:8px;border-radius:5px;background:#eef2f6;margin-top:10px;overflow:hidden}
+.fc .kpi .bar i{display:block;height:100%;background:var(--ok);border-radius:5px}
+.fc h4{margin:0 0 12px;font-size:16px}
+.fc .cmp{display:grid;grid-template-columns:1fr auto 1fr;gap:14px;align-items:center;text-align:center}
+.fc .cmp .v b{display:block;font-size:30px}
+.fc .cmp .v small{color:var(--ink2);font-weight:700}
+.fc .cmp .eq{font-size:13px;color:var(--ink2);background:#f1f5f9;border-radius:30px;padding:8px 14px;font-weight:700}
+.fc table{width:100%;border-collapse:collapse}
+.fc th{text-align:left;font-size:12px;letter-spacing:.05em;color:var(--ink3);padding:10px 12px;border-bottom:1px solid var(--line);text-transform:uppercase;font-weight:700}
+.fc td{padding:12px;border-bottom:1px solid #f0f3f6;font-size:14.5px;vertical-align:middle}
+.fc .num{text-align:right;font-variant-numeric:tabular-nums}
+.fc .sub{font-size:13px;color:var(--ink3)}
+.fc .st{display:inline-flex;align-items:center;gap:7px;font-size:13.5px;font-weight:700;white-space:nowrap}
+.fc .daybars{display:flex;gap:6px;align-items:flex-end;height:150px;padding-top:10px}
+.fc .db{flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;cursor:pointer}
+.fc .db .col{width:100%;max-width:34px;display:flex;flex-direction:column-reverse;border-radius:6px;overflow:hidden}
+.fc .db .col i{display:block}
+.fc .db small{font-size:11px;color:var(--ink3)}
+.fc .db:hover small{color:var(--ink);font-weight:700}
+.fc .legend{display:flex;gap:16px;font-size:13px;color:var(--ink2);margin-top:8px}
+.fc .how li{margin:6px 0;font-size:14.5px}
+.fc .how b{color:var(--pri)}
+.fc .lay{display:grid;grid-template-columns:340px 1fr;gap:18px;align-items:start}
+.fc .in{border:1px solid #cfd8e1;border-radius:11px;padding:11px 14px;font:inherit;font-size:14.5px;background:#fff;width:100%}
+.fc .seg{display:inline-flex;background:#eef2f6;border-radius:11px;padding:3px}
+.fc .seg button{border:0;background:none;padding:8px 14px;font:700 14px inherit;font-family:inherit;cursor:pointer;color:var(--ink2);border-radius:9px}
+.fc .seg button.on{background:#fff;color:var(--ink);box-shadow:0 1px 3px rgba(0,0,0,.1)}
+.fc .list{background:#fff;border:1px solid var(--line);border-radius:16px;max-height:740px;overflow:auto;margin-top:10px}
+.fc .oc{padding:14px 16px;border-bottom:1px solid #f0f3f6;cursor:pointer}
+.fc .oc:hover{background:#fafbfc}
+.fc .oc.sel{background:#fff6cc;box-shadow:inset 4px 0 0 var(--pri)}
+.fc .oc .l1{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.fc .oc b{font-size:15.5px}
+.fc .oh{display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap;padding-bottom:16px;margin-bottom:16px;border-bottom:1px solid var(--line)}
+.fc .oh h3{margin:4px 0 0;font-size:22px}
+.fc .facts{display:grid;grid-template-columns:repeat(3,auto);gap:10px 28px;font-size:14.5px}
+.fc .facts span{display:block;color:var(--ink3);font-size:12px;font-weight:700;letter-spacing:.04em}
+.fc .ped{border:1px solid var(--line);border-radius:14px;margin-bottom:14px;overflow:hidden}
+.fc .pedh{padding:12px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:#eef3f8;border-bottom:1px solid var(--line)}
+.fc .diffcell{background:var(--badbg);color:var(--bad);font-weight:800;border-radius:8px;padding:3px 8px}
+.fc .ocor{margin:0 12px 12px;border:1px solid #f3d9c6;background:#fffaf6;border-radius:12px;padding:12px 14px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.fc .ocor.res{border-color:#d7e3fb;background:#f7faff}
+.fc .ocor .t{flex:1;min-width:220px;font-size:14px}
+.fc .ocor .h{width:100%;font-size:12.5px;color:var(--ink3)}
+.fc .tag{display:inline-block;background:#f1f5f9;color:var(--ink2);border-radius:7px;padding:2px 8px;font-size:12px;font-weight:700;margin-right:4px}
+.fc .box{border-radius:12px;padding:13px 16px;margin-bottom:16px;font-size:14.5px;background:var(--infobg);border:1px solid #dbe6fe;color:#1e3a8a}
+.fc .box.w{background:var(--warnbg);border-color:#f3e7b1;color:#713f12}
+.fc .mbg{position:fixed;inset:0;background:rgba(15,34,51,.4);display:none;align-items:center;justify-content:center;z-index:60}
+.fc .mbg.nav{z-index:50}
+.fc .modal.big{width:1180px;max-height:90vh;overflow:auto;padding:0;background:#eef3f7}
+.fc .navh{position:sticky;top:0;z-index:2;background:#042D4D;color:#fff;padding:14px 20px;display:flex;align-items:center;gap:12px}
+.fc .crumb{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:14.5px}
+.fc .crumb a{color:#a9c1d6;cursor:pointer;text-decoration:none}
+.fc .crumb a:hover{color:#fff;text-decoration:underline}
+.fc .crumb b{color:#C9FF64}
+.fc .navb{padding:18px 20px}
+.fc .navh .bt{min-height:38px}
+.fc .mon{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}
+.fc .mcard{background:#fff;border:1px solid var(--line);border-radius:16px;padding:18px;cursor:pointer;border-top:5px solid var(--c);transition:.15s}
+.fc .mcard:hover{transform:translateY(-2px);box-shadow:0 6px 18px rgba(15,34,51,.08)}
+.fc .mcard.off{opacity:.55;cursor:default;transform:none;box-shadow:none}
+.fc .mcard h4{margin:0 0 10px;font-size:18px;display:flex;justify-content:space-between;align-items:center}
+.fc .cal{display:grid;grid-template-columns:repeat(7,1fr);gap:8px}
+.fc .cal .wd{font-size:12px;font-weight:800;color:var(--ink3);text-align:center;padding:4px}
+.fc .dc{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px;min-height:92px;cursor:pointer;border-top:4px solid var(--c)}
+.fc .dc:hover{box-shadow:0 4px 12px rgba(15,34,51,.08)}
+.fc .dc.vz{background:#f4f7fa;cursor:default;border-top-color:#e2e8f0}
+.fc .dc b{font-size:16px}
+.fc .dc .sub{display:block;font-size:12px;margin-top:3px}
+.fc .mbg.on{display:flex}
+.fc .modal{background:#fff;border-radius:18px;width:600px;max-width:94vw;padding:24px;box-shadow:0 24px 60px rgba(0,0,0,.25)}
+.fc .modal h3{margin:0 0 4px;font-size:20px}
+.fc .f{margin-top:14px}
+.fc .f label{display:block;font-size:13px;font-weight:700;color:var(--ink2);margin-bottom:6px}
+.fc .f select, .fc .f input, .fc .f textarea{width:100%;border:1px solid #cfd8e1;border-radius:11px;padding:11px;font:inherit;font-size:14.5px}
+.fc .acts{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.fc .ac{border:1.5px solid var(--line);border-radius:12px;padding:11px 12px;cursor:pointer;font-size:14.5px;font-weight:700}
+.fc .ac:hover{border-color:#9fb0c0}
+.fc .ac.on{border-color:var(--pri);background:#f0f5ff}
+.fc .ac small{display:block;color:var(--ink3);font-weight:500;font-size:12.5px}
+.fc .prev{position:fixed;bottom:14px;right:14px;background:#0f2233;color:#fff;font-size:12px;padding:7px 11px;border-radius:9px;opacity:.85}
+.fc .wrap{padding:20px 26px;max-width:100%}
+.fc [style*='grid'] > *, .fc .grid > *, .fc .lay > *{min-width:0}
+.fc .card:has(> table), .fc .ped{overflow-x:auto}
+</style>
+</head>
+<body>
+<div id="sidebar-container"></div>
+<header class="topbar" id="topbar">
+  <button class="topbar-open-sidebar" onclick="toggleSidebar()">☰</button>
+  <div class="topbar-title">Faturado × Carregado</div>
+  <div class="topbar-right">
+    <div class="topbar-user">
+      <div class="user-avatar" style="width:32px;height:32px;font-size:12px;" id="top-avatar">—</div>
+      <div><div class="topbar-user-name" id="top-user-name">—</div><div class="topbar-user-profile" id="top-user-perfil">—</div></div>
+    </div>
+    <button class="btn btn-ghost btn-sm" onclick="doLogout()" style="color:#64748b;">Sair</button>
+  </div>
+</header>
+<main class="main-content" id="main-content" style="padding:0">
+<div class="fc">
+ <div class="wrap">
+  <div class="head"><h2 id="fc-tit">Conferência</h2><span class="sync" id="fc-sync"></span><div class="sp"></div>
+   <input type="file" id="fc-arq" accept=".xlsx,.xls" style="display:none" onchange="this.files[0]&&importar(this.files[0])"><button class="bt" id="bt-imp" onclick="document.getElementById('fc-arq').click()"><span class="ic">⬆</span>Importar faturamento</button>
+   <button class="bt" onclick="vDepara().then(navOpen)"><span class="ic">🔗</span>De-para</button></div>
+  <div class="tabs" id="tabs"></div><div id="view"></div>
+ </div>
+ <div class="mbg nav" id="nbg" onclick="if(event.target===this)navClose()"><div class="modal big" id="nav"></div></div>
+ <div class="mbg" id="mbg" onclick="if(event.target===this)fechar()"><div class="modal" id="modal"></div></div>
+</div>
+</main>
+<script>
+
+const C={ok:'#16a34a',bad:'#ea580c',warn:'#ca8a04',res:'#4f46e5',gray:'#94a3b8',canc:'#64748b'};
+const dot=(k,t)=>`<span class="st"><span class="dot" style="--c:${C[k]}"></span>${t}</span>`;
+const ACOES=[['carregar','🚚 Carregar o que faltou','vai no próximo caminhão'],['cancelar','🧾 Cancelar / corrigir NF','faturamento refaz a NF'],['complementar','➕ NF complementar','carregou mais que faturou'],['bipagem','🔁 Corrigir bipagem','bipado no pedido errado'],['estoque','📦 Ajustar estoque','com justificativa'],['ordem','✏️ Ajustar ordem','ordem estava errada'],['devolucao','↩ Devolução','cliente devolveu'],['outro','💬 Outro','descrever']];
+const RESP=['Heliton','Luciano de Brito','Natanael Dantas','Faturamento','Expedição','Almoxarifado'];
+const fmt=(v,d=2)=>v==null||v===''?'—':Number(v).toLocaleString('pt-BR',{maximumFractionDigits:d});
+const dt=s=>s?s.slice(8,10)+'/'+s.slice(5,7):'—', hr=s=>s?s.slice(11,16):'';
+const isBag=p=>/big bag/i.test(p);
+const key=(o,p,pr)=>o+'|'+p+'|'+pr;
+function av(l,saiu){ const fat=l.fat||0, car=l.car||0, ord=l.ord||0;
+ if(!fat&&!car&&ord) return saiu?['bad','Na ordem, não carregou nem faturou']:['gray','Aguardando'];
+ if(fat&&!car) return saiu?['bad','Faturado e não carregado']:['warn','Faturado, ainda não carregou'];
+ if(car&&!fat) return ['bad',ord?'Carregado e não faturado':'Bipado em pedido fora da ordem'];
+ if(Math.abs(fat-car)>(isBag(l.prod)?Math.max(1,car*0.05):0.5)) return ['bad','Faturado ≠ carregado'];
+ if(isBag(l.prod)&&ord>car) return ['warn','Ordem maior que o carregado'];
+ return ['ok','OK']; }
+function recalc(){ D.ordens.forEach(o=>{ o.saiu=!!o.saida; o.dia=(o.saida||o.chegada||'').slice(0,10); let nb=0,nw=0,nab=0,nres=0;
+ o.pedidos.forEach(p=>{p.bad=false;p.linhas.forEach(l=>{ l.av=av(l,o.saiu); l.oc=OC[key(o.ordem,p.ped,l.prod)];
+  if(l.av[0]==='bad'){ if(l.oc&&l.oc.status==='resolvida') nres++; else {nb++;p.bad=true; if(l.oc) nab++;} } if(l.av[0]==='warn') nw++; });});
+ o.nb=nb;o.nw=nw;o.nab=nab;o.nres=nres; o.st=!o.saiu?['gray','Sem saída']:nb?['bad',nb+' divergência'+(nb>1?'s':'')]:nw?['warn','Conferir']:nres?['res','Resolvido']:['ok','OK']; });}
+let tab='res', selO=null, fDia=null, fSt='pend', qO='', fOc='abertas', fTes=null;
+const tons=(fld)=>D.ordens.reduce((s,o)=>s+o.pedidos.reduce((a,p)=>a+p.linhas.reduce((b,l)=>b+(l.kg&&l.fat>0? (l[fld]||0)*l.kg:0),0),0),0)/1000;
+function tabs(){ const pend=D.ordens.filter(o=>o.nb).length, ab=Object.values(OC).filter(x=>x.status!=='resolvida').length, so=D.semord.filter(s=>!s.amostra).length;
+ const T=[['res','Resumo',0],['dia','Dia a dia',0],['ord','Ordens',pend],['oc','Ocorrências',ab],['sem','Faturado sem ordem',so],['canc','NF canceladas',CANC.filter(c=>c.sit==='bad').length]];
+ document.getElementById('tabs').innerHTML=T.map(([k,t,c])=>`<div class="tab ${tab===k?'on':''}" onclick="tab='${k}';render()">${t}${c?`<span class="cnt r">${c}</span>`:''}</div>`).join(''); }
+function render(){ if(NAV.length) navRender(); tabs(); ({res:vRes,dia:vDia,ord:vOrd,oc:vOc,sem:vSem,canc:vCanc})[tab](document.getElementById('view')); }
+let selP=null, soDif=false;
+const FAB=p=>/^(liga concentrado|sikal concentrado|geoplus|liga original 20|caulim|big bag)/i.test(p);
+const unid=p=>!FAB(p)?'un':isBag(p)?'bag':'sc';
+const grupo=p=>!FAB(p)?'Felisbina':isBag(p)?'Big Bag':/caulim/i.test(p)?'Caulim ensacado':'Concentrados / ensacados';
+let EDGE=[]; let mesR=new Date().toLocaleDateString('en-CA').slice(0,7), famF=null;
+const FAM=p=>isBag(p)?'Big Bag':/10\s*kg/i.test(p)?'Saco 10 kg':/20\s*kg/i.test(p)?'Saco 20 kg':/25\s*kg/i.test(p)?'Saco 25 kg':'Felisbina';
+const KGU=p=>/1250/.test(p)?1250:isBag(p)?1000:(+((p.match(/(\d+)\s*kg/i)||[])[1]||0));
+function prodRows(){ const P={}; EDGE=[]; const fp=new Set(); D.ordens.forEach(o=>o.pedidos.forEach(p=>{ if(p.linhas.some(l=>l.fat)) fp.add(p.ped); }));
+ const add=(prod,fat,car,val,ref)=>{ const k=prod; const x=P[k]=P[k]||{prod,fat:0,car:0,val:0,refs:[]}; x.fat+=fat||0; x.car+=car||0; x.val+=val||0; if(ref) x.refs.push(ref); };
+ D.ordens.filter(o=>o.saida&&o.saida.startsWith(mesR)).forEach(o=>o.pedidos.forEach(p=>p.linhas.forEach(l=>{ if(!(l.fat||l.car)) return;
+  if(!l.fat&&l.car&&!fp.has(p.ped)&&o.saida<mesR+'-02'){ EDGE.push({ordem:o.ordem,ped:p.ped,prod:l.prod,car:l.car}); return; } add(l.prod,l.fat,l.car,l.valor,{ordem:o.ordem,placa:o.placa,dia:o.saida,ped:p.ped,cli:p.cli,l}); })));
+ D.semord.filter(s=>s.emissao.startsWith(mesR)).forEach(s=>s.linhas.forEach(l=>add(l.prod,l.fat,s.amostra?l.fat:0,l.valor,{ordem:null,dia:s.emissao,ped:s.ped,cli:s.cli,amostra:s.amostra,l:{...l,car:s.amostra?l.fat:0,ord:0,av:s.amostra?['res','Amostra despachada (portaria)']:['bad','Faturado sem ordem no ERP']}})));
+ const GR=(D.granel||[]).filter(g=>(g.dia||'').startsWith(mesR)); if(GR.length){ const x=P['Caulim Granel – Cinza (DSM)']={prod:'Caulim Granel – Cinza (DSM)',fat:0,car:0,val:0,refs:[],granel:true}; GR.forEach(g=>{x.fat+=g.fat||0;x.car+=g.erp||0;x.val+=g.valor||0;x.refs.push(g);}); }
+ return Object.values(P).map(x=>{ x.pm=x.fat?x.val/x.fat:0; x.vcar=x.car*x.pm; x.dif=x.fat-x.car; if(x.granel){ x.un='t'; x.g='Granel'; x.fam='Granel'; x.kgu=1000; x.ok=Math.abs(x.dif)<=0.05; x.ndif=x.refs.filter(r=>Math.abs((r.fat||0)-(r.erp||0))>0.05).length; return x; }
+  x.un=unid(x.prod); x.g=grupo(x.prod); x.fam=FAB(x.prod)?FAM(x.prod):'Felisbina'; x.kgu=FAB(x.prod)?KGU(x.prod):0;
+  x.ok=Math.abs(x.dif)<=(x.un==='bag'?Math.max(1,x.fat*0.02):0.5); x.ndif=x.refs.filter(r=>{const l=r.l; if(r.amostra) return false; if(l.oc&&l.oc.status==='resolvida') return false; return Math.abs((l.fat||0)-(l.car||0))>(isBag(l.prod)?Math.max(1,(l.car||l.fat)*0.05):0.5);}).length; return x; }); }
+
+// ===== modal com navegação em camadas =====
+let NAV=[]; let ZTOP=100; const frente=id=>{ document.getElementById(id).style.zIndex=++ZTOP; };
+function navOpen(v){ NAV=[v]; navRender(); frente('nbg'); document.getElementById('nbg').classList.add('on'); }
+function navPush(v){ NAV.push(v); navRender(); }
+function navTo(i){ NAV=NAV.slice(0,i+1); navRender(); }
+function navClose(){ NAV=[]; document.getElementById('nbg').classList.remove('on'); }
+function navRender(){ if(!NAV.length) return; const v=NAV[NAV.length-1];
+ document.getElementById('nav').innerHTML=`<div class="navh">${NAV.length>1?`<button class="bt sm" onclick="navTo(${NAV.length-2})">← Voltar</button>`:''}<div class="crumb">${NAV.map((x,i)=>i<NAV.length-1?`<a onclick="navTo(${i})">${x.t}</a><span>›</span>`:`<b>${x.t}</b>`).join('')}</div><div class="sp"></div><button class="bt sm" onclick="navClose()">Fechar ✕</button></div><div class="navb">${v.h()}</div>`;
+ document.getElementById('nav').scrollTop=0; }
+const vProd=prod=>({t:prod.replace(' (Felisbina)',''),h:()=>/Granel/.test(prod)?granelHTML():drill(prodRows(),prod)});
+function granelHTML(){ const GR=(D.granel||[]).filter(g=>(g.dia||'').startsWith(mesR)).sort((a,b)=>a.dia.localeCompare(b.dia)||a.nf.localeCompare(b.nf));
+ return `<div class="sec"><div class="sech" style="background:#0b4a7a"><h4>🛢️ Granel DSM</h4><span class="sub">${GR.length} NFs · peso da NF × peso da balança no ERP (portaria DSM)</span></div><table class="pt"><thead><tr><th>Emissão</th><th>NF</th><th>Cliente</th><th class="num erp sepl">ERP (t)</th><th class="num fat sepl">Faturado (t)</th><th class="num fat">Valor (R$)</th><th class="num sepl">Diferença</th><th>Situação</th></tr></thead><tbody>${GR.map(g=>{const d=(g.fat||0)-(g.erp||0);return `<tr><td>${dt(g.dia)}</td><td><b>${g.nf}</b></td><td>${(g.cli||'').slice(0,30)}</td><td class="num erp sepl">${fmt(g.erp)}</td><td class="num fat sepl">${fmt(g.fat)}</td><td class="num fat">${fmt(g.valor,0)}</td><td class="num sepl">${Math.abs(d)>0.05?`<span class="diffcell">${fmt(d)}</span>`:'<span class="sub">—</span>'}</td><td>${Math.abs(d)>0.05?dot('bad','Diferença'):dot('ok','Bate')}</td></tr>`}).join('')}</tbody></table></div>`; }
+const vOrdem=ord=>({t:'Ordem '+ord,h:()=>ordemHTML(D.ordens.find(o=>o.ordem===ord))});
+const MESES=['','Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
+
+
+const SUBF=[['50g',/50G/i],['Stand pouch',/STAND/i],['Liga AD',/LIGA AD/i],['Sikal líquido',/^SIKAL \d/i],['Chapistec',/CHAPISTEC/i],['Vedamassa / Imper Pro',/VEDA ?MASSA|IMPER PRO/i],['Betumex',/BETUMEX|ACQUABLOCK/i],['Topdry',/TOPDRY/i],['PU 40',/PU ?40/i],['Elastomic',/ELASTOMIC/i],['Massa acrílica',/MASSA ACRILICA/i],['Adesivo',/ADESIVO/i],['Outros',/./]];
+let FAMS=SUBF.map(x=>x[0]);          // ordem das famílias (o usuário pode mudar/renomear/criar)
+const ORDFAB=['Liga Concentrado 10kg','Liga Concentrado c/ Impermeabilizante 10kg','Sikal Concentrado 10kg','Geoplus Concentrado 10kg','Liga Original 20kg','GeoPlus 20Kg',
+ 'Caulim 25kg - Branco 01','Caulim 25kg - Branco 02','Caulim 25kg - Branco 03','Caulim 25kg - Creme 01','Caulim 25kg - Creme 02','Caulim 25kg - Creme 03','Caulim 20kg - Creme 02',
+ 'Big Bag Caulim Branco 01','Big Bag Caulim Branco 01 1250kg','Big Bag Caulim Branco 02','Big Bag Caulim Branco 03','Big Bag Caulim Creme 01','Big Bag Caulim Creme 02','Big Bag Caulim Creme 03','Big Bag Caulim Cinza','Big Bag Caulim Brasil Minas'];
+const ORG={};   // {prod:{sub,pos}} — no ERP fica salvo numa tabela
+const tam=p=>{ const m=p.toUpperCase().replace(',','.').match(/(\d+(?:\.\d+)?)\s*(ML|L|KG|G)\b/); if(!m) return 0; const v=+m[1]; return m[2]==='L'?v*1000:m[2]==='KG'?v*1000:v; };
+const subDe=p=>ORG[p]&&ORG[p].sub||(SUBF.find(([n,r])=>r.test(p.replace(' (Felisbina)','')))||['Outros'])[0];
+const base=p=>p.replace(' (Felisbina)','').toUpperCase().replace(/^ORIGINAL\s+/,'').replace(/VEDA\s+MASSA/,'VEDAMASSA').replace(/\s*\d+([.,]\d+)?\s*(ML|L|KG|G)\b.*$/,'').trim();
+const posDe=p=>ORG[p]&&ORG[p].pos!=null?ORG[p].pos:null;
+function ordena(X,g){ if(g!=='Felisbina') return X.sort((a,b)=>{const ia=ORDFAB.indexOf(a.prod),ib=ORDFAB.indexOf(b.prod);return (ia<0?99:ia)-(ib<0?99:ib)||b.val-a.val;});
+ const fi=n=>{const i=FAMS.indexOf(n);return i<0?999:i;};
+ return X.sort((a,b)=>{ const f=fi(subDe(a.prod))-fi(subDe(b.prod)); if(f) return f; const pa=posDe(a.prod),pb=posDe(b.prod); if(pa!=null&&pb!=null&&pa!==pb) return pa-pb; return base(a.prod).localeCompare(base(b.prod))||tam(a.prod)-tam(b.prod); }); }
+// ---- organizar arrastando ----
+let DRAG=null;
+function felis(){ return ordena(prodRows().filter(x=>x.g==='Felisbina'),'Felisbina'); }
+function fixarPos(){ const R=felis(); const cnt={}; R.forEach(x=>{ const sb=subDe(x.prod); cnt[sb]=(cnt[sb]||0)+1; ORG[x.prod]={sub:sb,pos:cnt[sb]*10}; }); }
+function soltarProd(alvoProd,fam){ if(!DRAG||DRAG.t!=='p') return; fixarPos(); const p=DRAG.v;
+ if(alvoProd&&alvoProd!==p){ const o=ORG[alvoProd]; ORG[p]={sub:o.sub,pos:o.pos-5}; } else if(fam){ ORG[p]={sub:fam,pos:99999}; }
+ fixarPos(); DRAG=null; navRender(); render(); salvarOrg(); }
+function soltarFam(alvo){ if(!DRAG||DRAG.t!=='f'||DRAG.v===alvo) return; const f=DRAG.v; FAMS=FAMS.filter(x=>x!==f); FAMS.splice(FAMS.indexOf(alvo),0,f); DRAG=null; navRender(); render(); salvarOrg(); }
+function renomearFam(velho,novo){ novo=novo.trim(); if(!novo||novo===velho) return; FAMS=FAMS.map(x=>x===velho?novo:x); fixarPos(); Object.values(ORG).forEach(o=>{ if(o.sub===velho) o.sub=novo; }); navRender(); render(); salvarOrg(); }
+function novaFam(){ let n='Nova família', i=2; while(FAMS.includes(n)) n='Nova família '+(i++); FAMS.splice(FAMS.length-1,0,n); navRender(); setTimeout(()=>{const e=document.querySelector(`input[data-fam="${n}"]`); if(e){e.focus();e.select();}},50); }
+function vOrganizar(){ return {t:'⚙ Organizar produtos da Felisbina',h:()=>{ const R=felis(); const usadas=new Set(R.map(x=>subDe(x.prod)));
+ const fams=FAMS.filter(f=>usadas.has(f)||!SUBF.some(x=>x[0]===f));   // mostra as usadas + as criadas pelo usuário
+ return `<div class="box">👆 <b>Arraste</b> o produto (⠿) para a posição ou para outra família. Arraste a família pelo ⠿ do título para mudar a ordem. Clique no nome da família para renomear. <b>No ERP isso fica salvo</b> para todos.</div>
+ <div class="orgwrap">${fams.map(f=>`<div class="ofam" draggable="true" ondragstart="if(event.target===this){DRAG={t:'f',v:'${f.replace(/'/g,"\\'")}'};this.classList.add('drag')}" ondragend="this.classList.remove('drag')"
+   ondragover="event.preventDefault();this.classList.add('over')" ondragleave="this.classList.remove('over')" ondrop="event.preventDefault();this.classList.remove('over');DRAG&&DRAG.t==='f'?soltarFam('${f.replace(/'/g,"\\'")}'):soltarProd(null,'${f.replace(/'/g,"\\'")}')">
+  <div class="ofh"><span class="hand">⠿</span><input data-fam="${f}" value="${f}" onchange="renomearFam('${f.replace(/'/g,"\\'")}',this.value)" onclick="event.stopPropagation()"><span class="sub" style="color:#a9c1d6">${R.filter(x=>subDe(x.prod)===f).length} produto(s)</span></div>
+  <div class="olist">${R.filter(x=>subDe(x.prod)===f).map(x=>`<div class="oprod" draggable="true" ondragstart="event.stopPropagation();DRAG={t:'p',v:'${x.prod.replace(/'/g,"\\'")}'};this.classList.add('drag')" ondragend="this.classList.remove('drag')"
+     ondragover="event.preventDefault();event.stopPropagation();this.classList.add('over')" ondragleave="this.classList.remove('over')" ondrop="event.preventDefault();event.stopPropagation();this.classList.remove('over');soltarProd('${x.prod.replace(/'/g,"\\'")}')"><span class="hand">⠿</span><b>${x.prod.replace(' (Felisbina)','')}</b></div>`).join('')||'<div class="sub" style="padding:10px">solte um produto aqui</div>'}</div></div>`).join('')}</div>
+ <div style="display:flex;justify-content:space-between;margin-top:14px"><button class="bt" onclick="novaFam()">＋ Nova família</button><button class="bt pri" onclick="navClose();render()">✔ Pronto</button></div>`; }}; }
+function mesNav(d){ const [y,m]=mesR.split('-').map(Number); const t=new Date(y,m-1+d,1); trocarMes(t.getFullYear()+'-'+String(t.getMonth()+1).padStart(2,'0')); }
+function vRes(v){
+ const R=prodRows(), G=['Concentrados / ensacados','Caulim ensacado','Big Bag','Granel','Felisbina'];
+ const [y,mm]=mesR.split('-');
+ const head=`<div style="display:flex;align-items:center;gap:10px;margin-bottom:16px"><button class="bt" onclick="mesNav(-1)">‹</button><div class="card" style="padding:9px 22px;font-weight:800;font-size:17px;min-width:200px;text-align:center">📅 ${MESES[+mm]} ${y}</div><button class="bt" onclick="mesNav(1)">›</button><span class="sub">troque o mês para ver o resumo de cada mês</span></div>`;
+ if(!R.length){ v.innerHTML=head+`<div class="card" style="text-align:center;padding:40px;color:var(--ink3)">Sem faturamento importado para ${MESES[+mm]} ${y}.</div>`; return; }
+ const tf=R.reduce((s,x)=>s+x.val,0), tc=R.reduce((s,x)=>s+x.vcar,0), nd=R.filter(x=>!x.ok).length;
+ const sai=D.ordens.filter(o=>o.saiu&&o.saida.startsWith(mesR)), ok=sai.filter(o=>!o.nb&&!o.nw).length;
+ // famílias
+ const FM=['Saco 10 kg','Saco 20 kg','Saco 25 kg','Big Bag','Granel','Felisbina'], F={};
+ FM.forEach(f=>F[f]={car:0,fat:0,tc:0,tf:0,un:f==='Big Bag'?'bags':f==='Granel'?'t':f==='Felisbina'?'un':'sacos'});
+ R.forEach(x=>{ const f=F[x.fam]; f.car+=x.car; f.fat+=x.fat; f.tc+=x.granel?x.car:x.car*x.kgu/1000; f.tf+=x.granel?x.fat:x.fat*x.kgu/1000; });
+ const fcard=f=>{ const x=F[f], d=x.fat-x.car, okf=Math.abs(d)<=(f==='Big Bag'?Math.max(1,x.fat*0.02):f==='Granel'?0.05:0.5);
+  return `<div class="card fam ${famF===f?'on':''}" onclick="famF=famF==='${f}'?null:'${f}';render()" style="cursor:pointer">
+  <div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:16px">${f==='Saco 10 kg'?'🧱 ':f==='Big Bag'?'🛍️ ':f==='Granel'?'🛢️ ':f==='Felisbina'?'🏪 ':'📦 '}${f}</b>${okf?dot('ok','bate'):dot('bad','dif. '+(d>0?'+':'')+fmt(d))}</div>
+  <div class="fg"><span class="erpc">💙 Carregado</span><b>${fmt(x.car)} <small>${x.un}</small></b>${f!=='Felisbina'&&f!=='Granel'?`<i>${fmt(x.tc,1)} t</i>`:'<i></i>'}
+  <span class="fatc">💚 Faturado</span><b>${fmt(x.fat)} <small>${x.un}</small></b>${f!=='Felisbina'&&f!=='Granel'?`<i>${fmt(x.tf,1)} t</i>`:'<i></i>'}</div></div>`; };
+ const L=R.filter(x=>(!soDif||!x.ok)&&(!famF||x.fam===famF));
+ v.innerHTML=head+(SEMDEPARA.length?`<div class="box w" style="display:flex;align-items:center;gap:12px">⚠ ${SEMDEPARA.length} produto(s) da planilha sem ligação com o ERP — ficam marcados com ⚠ e não batem até ligar.<div class="sp"></div><button class="bt sm pri" onclick="vDepara().then(navOpen)">🔗 Ligar produtos</button></div>`:'')+`<div class="grid g4">
+ <div class="card kpi" style="border-top:4px solid #3b82f6"><small>💙 Carregado (ERP) — a preço da NF</small><b>R$ ${fmt(tc,0)}</b><span>${sai.length} caminhões · ${ok} ordens 100%</span></div>
+ <div class="card kpi" style="border-top:4px solid #22c55e"><small>💚 Faturado (Protheus)</small><b>R$ ${fmt(tf,0)}</b><span>${R.reduce((s,x)=>s+x.refs.length,0)} lançamentos no mês</span></div>
+ <div class="card kpi" style="border-top:4px solid #f97316"><small>Diferença</small><b style="color:${Math.abs(tf-tc)>1?'var(--bad)':'var(--ok)'}">R$ ${fmt(tf-tc,0)}</b><span>${nd} produto(s) com quantidade diferente</span></div>
+ <div class="card kpi" style="border-top:4px solid #8b5cf6"><small>Ocorrências</small><b>${Object.values(OC).filter(x=>x.status!=='resolvida').length} <span style="font-size:18px;color:var(--ink3)">abertas</span></b><span>${Object.values(OC).filter(x=>x.status==='resolvida').length} resolvidas</span></div></div>
+ <h4 style="margin:22px 0 10px">Por embalagem <span class="sub" style="font-weight:500">— clique para filtrar a tabela</span></h4>
+ <div class="grid" style="grid-template-columns:repeat(3,1fr)">${FM.map(fcard).join('')}</div>
+ <div class="sec" style="margin-top:18px"><div class="sech"><h4>📦 Resumo por produto${famF?' · '+famF:''}</h4><span class="sub">clique no produto para ver onde está a diferença</span><div class="sp"></div>
+ ${famF?`<button class="bt sm" onclick="famF=null;render()">${famF} ✕</button>`:''}
+ <div class="seg" style="background:#0d3a5e"><button class="${!soDif?'on':''}" onclick="soDif=false;render()" style="${!soDif?'':'color:#cfe0ee'}">Todos</button><button class="${soDif?'on':''}" onclick="soDif=true;render()" style="${soDif?'':'color:#cfe0ee'}">Só com diferença</button></div></div>
+ <table class="pt"><thead><tr><th rowspan="2" style="vertical-align:bottom">Produto</th><th rowspan="2" style="vertical-align:bottom">Un</th><th colspan="2" class="erp g sepl">💙 CARREGADO — ERP</th><th colspan="2" class="fat g sepl">💚 RESUMO FATURAMENTO — PROTHEUS</th><th colspan="2" class="g sepl">DIFERENÇA</th></tr>
+ <tr><th class="erp num sepl">Quantidade</th><th class="erp num">Valor (R$)</th><th class="fat num sepl">Quantidade</th><th class="fat num">Faturamento (R$)</th><th class="num sepl">Qtd</th><th>Situação</th></tr></thead><tbody>
+ ${G.map(g=>{const X=ordena(L.filter(x=>x.g===g),g); if(!X.length) return ''; let ult=''; return `<tr class="grp"><td colspan="8">${g}${g==='Felisbina'?' <button class="bt sm" style="margin-left:10px;min-height:30px" onclick="event.stopPropagation();navOpen(vOrganizar())">⚙ Organizar produtos</button>':''}</td></tr>`+X.map(x=>{ const sb=g==='Felisbina'?subDe(x.prod):''; const hd=sb&&sb!==ult?`<tr class="sgrp"><td colspan="8">${sb}</td></tr>`:''; ult=sb||ult; return hd+`<tr class="pr" onclick="navOpen(vProd('${x.prod.replace(/'/g,"\\'")}'))">
+  <td style="${g==='Felisbina'?'padding-left:28px':''}"><b>${x.prod.replace(' (Felisbina)','')}</b></td><td class="sub">${x.un}</td>
+  <td class="num erp sepl">${fmt(x.car)}</td><td class="num erp">${fmt(x.vcar,0)}</td><td class="num fat sepl">${fmt(x.fat)}</td><td class="num fat">${fmt(x.val,0)}</td>
+  <td class="num sepl">${x.ok?'<span class="sub">—</span>':`<span class="diffcell">${x.dif>0?'+':''}${fmt(x.dif)}</span>`}</td>
+  <td>${x.ok?dot('ok','Bate'):dot('bad',x.ndif+(x.granel?' NF':' pedido')+(x.ndif!==1?'s':'')+' com diferença')}</td></tr>`}).join('')}).join('')}
+ <tr class="tot"><td colspan="2">Total${famF?' '+famF:''}</td><td class="num sepl">${famF&&famF!=='Felisbina'?fmt(L.reduce((s,x)=>s+x.car,0)):''}</td><td class="num">${fmt(L.reduce((s,x)=>s+x.vcar,0),0)}</td><td class="num sepl">${famF&&famF!=='Felisbina'?fmt(L.reduce((s,x)=>s+x.fat,0)):''}</td><td class="num">${fmt(L.reduce((s,x)=>s+x.val,0),0)}</td><td class="num sepl">${fmt(L.reduce((s,x)=>s+x.val-x.vcar,0),0)}</td><td>R$</td></tr></tbody></table></div>
+ ${EDGE.length?`<div class="box" style="margin-top:14px">ℹ️ ${EDGE.length} linhas de ordens que saíram no 1º dia do mês com NF do mês anterior ficaram fora da comparação.</div>`:''}
+ <div class="sub" style="margin-top:12px">Valor carregado = quantidade carregada × preço médio da NF do produto. TES 512 (transferência de ICMS) fica fora.</div>`;
+}
+function drill(R,prod){ const x=R.find(r=>r.prod===prod); if(!x) return '';
+ const refs=x.refs.slice().sort((a,b)=>{const ba=a.l.av&&a.l.av[0]==='bad'?0:1, bb=b.l.av&&b.l.av[0]==='bad'?0:1; return ba-bb||String(b.dia).localeCompare(String(a.dia));});
+ return `<div class="sec"><div class="sech" style="background:#0b4a7a"><h4>🔎 ${x.prod.replace(' (Felisbina)','')}</h4><span class="sub">carregado ${fmt(x.car)} · faturado ${fmt(x.fat)} ${x.un} · ${x.refs.length} lançamentos</span></div>
+ <table class="pt"><thead><tr><th>Data</th><th>Ordem · placa</th><th>Pedido · cliente</th><th>NF · tipo</th><th class="num erp sepl">Carregado</th><th class="num fat sepl">Faturado</th><th class="num sepl">Diferença</th><th>Situação</th><th></th></tr></thead><tbody>
+ ${refs.map(r=>{const l=r.l,df=(l.fat||0)-(l.car||0),bad=l.av&&l.av[0]==='bad'&&!(l.oc&&l.oc.status==='resolvida'),s=l.oc&&l.oc.status==='resolvida'?['res','Resolvido']:(l.av||['ok','OK']);
+ return `<tr><td>${dt(r.dia)}</td><td>${r.ordem?'<b>'+r.ordem+'</b><div class="sub">'+(r.placa||'')+'</div>':'<span class="sub">sem ordem</span>'}</td><td>${r.ped}<div class="sub">${(r.cli||'').slice(0,28)}</div></td>
+ <td><span class="sub">${(l.nfs||[]).join(', ')||'—'}</span><br>${(l.tes||[]).map(t=>`<span class="tag">${t}</span>`).join('')}</td>
+ <td class="num erp sepl">${fmt(l.car)}</td><td class="num fat sepl">${fmt(l.fat)}</td><td class="num sepl">${bad&&Math.abs(df)>0.5?`<span class="diffcell">${df>0?'+':''}${fmt(df)}</span>`:'<span class="sub">—</span>'}</td>
+ <td>${dot(s[0],l.oc&&l.oc.status!=='resolvida'?'Ocorrência aberta':s[1])}</td>
+ <td class="num">${r.ordem?`<button class="bt sm" onclick="tab='ord';fSt='todas';fDia=null;fTes=null;selO='${r.ordem}';render()">Abrir ordem →</button>`:(bad?'<button class="bt sm pri">＋ Ocorrência</button>':'')}</td></tr>`}).join('')}</tbody></table></div>`; }
+function stDia(L){ const b=L.filter(o=>o.nb).length,w=L.filter(o=>!o.nb&&o.nw).length; return b?['bad','#ea580c',b+' com divergência']:w?['warn','#ca8a04','conferir']:['ok','#16a34a','100%']; }
+function vDia(v){
+ const por={}; D.ordens.forEach(o=>{ if(!o.dia) return; const m=o.dia.slice(0,7); (por[m]=por[m]||[]).push(o); });
+ const ms=new Set([mesR]); IMPORTS.forEach(i=>{ for(let d=new Date(i.periodo_ini+'T12:00');d<=new Date(i.periodo_fim+'T12:00');d.setMonth(d.getMonth()+1,1)) ms.add(d.toISOString().slice(0,7)); }); const meses=[...ms].sort();
+ v.innerHTML=`<div class="mon">${meses.map(m=>{ const L=por[m]||[]; const [y,mm]=m.split('-');
+  if(m!==mesR) return `<div class="mcard" style="--c:#94a3b8" onclick="trocarMes('${m}').then(()=>{tab='dia';render();navOpen(vMes('${m}'))})"><h4>${MESES[+mm]} ${y}</h4><div class="sub">clique para carregar o mês</div></div>`;
+  if(!L.length) return `<div class="mcard off" style="--c:#cbd5e1"><h4>${MESES[+mm]} ${y}</h4><div class="sub">sem carregamento no mês</div></div>`;
+  const s=stDia(L), ok=L.filter(o=>o.saiu&&!o.nb&&!o.nw).length, ab=L.reduce((a,o)=>a+o.nab,0);
+  return `<div class="mcard" style="--c:${s[1]}" onclick="navOpen(vMes('${m}'))"><h4>${MESES[+mm]} ${y} ${dot(s[0],s[2])}</h4>
+  <div class="dg" style="font-size:14px;gap:6px 14px"><span>Caminhões</span><b>${L.length}</b><span>Ordens 100%</span><b class="okc">${ok}</b><span>Com divergência</span><b>${L.filter(o=>o.nb).length}</b><span>Ocorrências abertas</span><b>${ab||'—'}</b></div>
+  <div style="margin-top:12px"><button class="bt sm">Abrir os dias →</button></div></div>`; }).join('')}</div>`; }
+const vMes=m=>({t:MESES[+m.slice(5)]+' '+m.slice(0,4),h:()=>{ const [y,mm]=m.split('-').map(Number), n=new Date(y,mm,0).getDate(), first=(new Date(y,mm-1,1).getDay()+6)%7;
+ const por={}; D.ordens.forEach(o=>{ if(o.dia&&o.dia.startsWith(m)) (por[o.dia]=por[o.dia]||[]).push(o); });
+ let cells=''; for(let i=0;i<first;i++) cells+='<div></div>';
+ for(let d=1;d<=n;d++){ const k=m+'-'+String(d).padStart(2,'0'), L=por[k]||[];
+  if(!L.length){ cells+=`<div class="dc vz"><b>${String(d).padStart(2,'0')}</b><span class="sub">sem carregamento</span></div>`; continue; }
+  const s=stDia(L), ok=L.filter(o=>o.saiu&&!o.nb&&!o.nw).length;
+  cells+=`<div class="dc" style="--c:${s[1]}" onclick="navPush(vDiaDet('${k}'))"><b>${String(d).padStart(2,'0')}</b><span class="sub">🚚 ${L.length} caminhões</span><span class="sub">✔ ${ok} ok</span>${L.filter(o=>o.nb).length?`<span class="sub" style="color:var(--bad);font-weight:700">● ${L.filter(o=>o.nb).length} divergência</span>`:''}</div>`; }
+ return `<div class="card"><div class="cal">${['Seg','Ter','Qua','Qui','Sex','Sáb','Dom'].map(w=>`<div class="wd">${w}</div>`).join('')}${cells}</div></div>`; }});
+const vDiaDet=k=>({t:k.slice(8)+'/'+k.slice(5,7)+'/'+k.slice(0,4),h:()=>{ const L=D.ordens.filter(o=>o.dia===k).sort((a,b)=>(a.saida||'').localeCompare(b.saida||''));
+ return `<div class="card" style="padding:0"><table class="pt"><thead><tr><th>Saída</th><th>Ordem</th><th>Placa</th><th>Clientes</th><th class="num">Pedidos</th><th>Situação</th><th></th></tr></thead><tbody>
+ ${L.map(o=>`<tr class="pr" onclick="navPush(vOrdem('${o.ordem}'))"><td>${o.saida?hr(o.saida):'—'}</td><td><b>${o.ordem}</b></td><td>${o.placa||'—'}</td><td>${o.pedidos.map(p=>(p.cli||'').split(' ').slice(0,2).join(' ')).slice(0,3).join(' · ')}</td><td class="num">${o.pedidos.length}</td><td>${dot(o.st[0],o.st[1])}</td><td class="num"><button class="bt sm">Abrir →</button></td></tr>`).join('')}</tbody></table></div>`; }});
+function vOrd(v){
+ let L=D.ordens.filter(o=>(!fDia||o.dia===fDia)&&(!fTes||o.pedidos.some(p=>p.linhas.some(l=>(l.tes||[]).includes(fTes))))&&(fSt==='todas'||(fSt==='pend'?(o.nb||o.nw||!o.saiu):o.st[0]==='ok'||o.st[0]==='res'))&&(!qO||JSON.stringify(o).toLowerCase().includes(qO.toLowerCase())));
+ if(!selO||!L.find(o=>o.ordem===selO)) selO=L[0]&&L[0].ordem;
+ v.innerHTML=`<div class="lay"><div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><div class="seg">${[['pend','Pendentes'],['ok','OK'],['todas','Todas']].map(([k,t])=>`<button class="${fSt===k?'on':''}" onclick="fSt='${k}';selO=null;render()">${t}</button>`).join('')}</div>
+ ${fDia?`<button class="bt sm" onclick="fDia=null;render()">📅 ${dt(fDia)} ✕</button>`:''}${fTes?`<button class="bt sm" onclick="fTes=null;render()">${fTes} ✕</button>`:''}</div>
+ <input class="in" style="margin-top:10px" placeholder="🔎 Ordem, placa, pedido, cliente, NF" value="${qO}" oninput="qO=this.value;selO=null;render();const e=document.querySelector('.in');e.focus();e.setSelectionRange(qO.length,qO.length)">
+ <div class="list">${L.map(o=>`<div class="oc ${o.ordem===selO?'sel':''}" onclick="selO='${o.ordem}';render()"><div class="l1"><b>Ordem ${o.ordem}</b>${dot(o.st[0],o.st[1])}</div>
+  <div class="sub" style="margin-top:3px">${o.placa||'—'} · ${o.saida?'saiu '+dt(o.saida)+' '+hr(o.saida):'sem saída'} · ${o.pedidos.length} pedido${o.pedidos.length>1?'s':''}</div></div>`).join('')||'<div class="sub" style="padding:18px">Nenhuma ordem.</div>'}</div></div><div id="det"></div></div>`;
+ det(); }
+function det(){ const o=D.ordens.find(x=>x.ordem===selO), d=document.getElementById('det'); if(!o){d.innerHTML='';return;} d.innerHTML=ordemHTML(o); }
+function ordemHTML(o){
+ const placaDif=o.fatplaca.length&&!o.fatplaca.includes(o.placa);
+ return `<div class="card"><div class="oh"><div>${dot(o.st[0],o.st[1])}<h3>Ordem ${o.ordem}</h3></div><div class="sp"></div>
+ <div class="facts"><div><span>PLACA</span>${o.placa||'—'}${placaDif?' <span class="diffcell">NF: '+o.fatplaca.join(', ')+'</span>':''}</div><div><span>CHEGADA</span>${o.chegada?dt(o.chegada)+' '+hr(o.chegada):'—'}</div><div><span>SAÍDA</span>${o.saida?dt(o.saida)+' '+hr(o.saida):'—'}</div>
+ <div><span>PESO LÍQUIDO</span>${o.peso?fmt(o.peso)+' t':'—'}</div><div><span>NF NA PORTARIA</span>${o.nf_anexadas.length?o.nf_anexadas.join(', '):'<span class="sub">não anexada</span>'}</div><div><span>PEDIDOS</span>${o.pedidos.length}</div></div>
+ <button class="bt sm">📄 Abrir ordem</button></div>
+ ${o.pedidos.map(p=>`<div class="ped"><div class="pedh"><b>${p.ped}</b><span>${p.cli||''}</span><div class="sp"></div>${p.bad?dot('bad','Divergência'):dot('ok','Conferido')}</div>
+ <table><thead><tr><th>Produto</th><th>NF · tipo</th><th class="num">Faturado</th><th class="num">Na ordem</th><th class="num">Carregado</th><th class="num">Diferença</th><th>Situação</th><th class="num"></th></tr></thead><tbody>
+ ${p.linhas.map(l=>{const df=(l.fat||0)-(l.car||0),k=key(o.ordem,p.ped,l.prod),oc=l.oc,show=Math.abs(df)>0.5&&!isBag(l.prod)&&l.av[0]==='bad'&&!(oc&&oc.status==='resolvida');
+ const s=oc&&oc.status==='resolvida'?['res','Resolvido']:l.av;
+ return `<tr><td>${l.prod.replace(' (Felisbina)','')}${/Felisbina/.test(l.prod)?' <span class="tag">Felisbina</span>':''}</td>
+ <td><span class="sub">${(l.nfs||[]).join(', ')||'—'}</span><br>${(l.tes||[]).map(t=>`<span class="tag">${t}</span>`).join('')}</td>
+ <td class="num"><b>${fmt(l.fat)}</b>${isBag(l.prod)&&l.fat?'<span class="sub"> t</span>':''}</td><td class="num">${fmt(l.ord)}</td><td class="num">${fmt(l.car)}</td>
+ <td class="num">${show?`<span class="diffcell">${df>0?'+':''}${fmt(df)}</span>`:'<span class="sub">—</span>'}</td><td>${dot(s[0],s[1])}</td>
+ <td class="num">${l.av[0]==='bad'&&!oc?`<button class="bt sm pri" onclick="abrir('${o.ordem}','${p.ped}','${l.prod.replace(/'/g,"\\'")}')">＋ Ocorrência</button>`:''}</td></tr>
+ ${oc?`<tr><td colspan="8" style="padding:0;border:0"><div class="ocor ${oc.status==='resolvida'?'res':''}"><b>${ACOES.find(a=>a[0]===oc.acao)[1]}</b><span>👤 ${oc.resp}</span>
+ ${dot(oc.status==='resolvida'?'res':oc.status==='andamento'?'warn':'bad',oc.auto?'Fechada sozinha 🤖':{aberta:'Aberta',andamento:'Em andamento',resolvida:'Resolvida'}[oc.status])}<span class="t">${oc.txt}</span>
+ ${oc.status!=='resolvida'?`<button class="bt sm" onclick="mudar('${k}','andamento')">▶ Em andamento</button><button class="bt sm go" onclick="mudar('${k}','resolvida')">✔ Marcar resolvida</button>`:''}
+ <div class="h">🕘 ${oc.hist.join('  →  ')}</div></div></td></tr>`:''}`}).join('')}</tbody></table></div>`).join('')}</div>`; }
+function abrir(o,p,pr){ const l=D.ordens.find(x=>x.ordem===o).pedidos.find(x=>x.ped===p).linhas.find(x=>x.prod===pr);
+ const sug=l.fat&&!l.car?'carregar':l.car&&!l.fat?(l.ord?'complementar':'bipagem'):(l.fat>l.car?'cancelar':'complementar'); window._oc={o,p,pr,acao:sug}; abrirModalOc(l,o,p,pr,sug); }
+function abrirModalOc(l,o,p,pr,sug){
+ document.getElementById('modal').innerHTML=`<h3>Nova ocorrência</h3><div class="sub">${o?'Ordem '+o+' · ':'Sem ordem · '}Pedido ${p} · ${pr.replace(' (Felisbina)','')}</div>
+ <div class="box w" style="margin:14px 0 0">Faturado <b>${fmt(l.fat)}</b> · Na ordem <b>${fmt(l.ord)}</b> · Carregado <b>${fmt(l.car)}</b> — ${l.av[1]}</div>
+ <div class="f"><label>O que vai ser feito? <span class="sub">(sugestão já marcada)</span></label><div class="acts">${ACOES.map(a=>`<div class="ac ${a[0]===sug?'on':''}" onclick="window._oc.acao='${a[0]}';document.querySelectorAll('.ac').forEach(e=>e.classList.remove('on'));this.classList.add('on')">${a[1]}<small>${a[2]}</small></div>`).join('')}</div></div>
+ <div class="f" style="display:grid;grid-template-columns:1fr 1fr;gap:12px"><div><label>Responsável</label><select id="oc-r">${RESP.map(r=>`<option>${r}</option>`).join('')}</select></div><div><label>Prazo</label><input type="date" id="oc-pz" value="${new Date(Date.now()+3*86400e3).toLocaleDateString('en-CA')}"></div></div>
+ <div class="f"><label>Descrição</label><textarea id="oc-t" rows="3" placeholder="Ex.: faturou 100 Liga 50g e não foi no caminhão — vai na próxima carga"></textarea></div>
+ <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:18px"><button class="bt" onclick="fechar()">Cancelar</button><button class="bt pri" onclick="salvar()">Abrir ocorrência</button></div>`;
+ frente('mbg'); document.getElementById('mbg').classList.add('on'); }
+function fechar(){document.getElementById('mbg').classList.remove('on')}
+async function salvar(){ const x=window._oc; if(!checkPerm('faturado_carregado','edit')){ toast('Sem permissão.','danger'); return; }
+ const row={ordem:x.o||'',pedido:x.p,produto:x.pr,acao:x.acao,responsavel:document.getElementById('oc-r').value,prazo:document.getElementById('oc-pz').value||null,descricao:document.getElementById('oc-t').value||null,status:'aberta',auto:false,
+  historico:[agoraTxt()+' · aberta por '+quem()],criado_por:quem(),atualizado_em:new Date().toISOString()};
+ const r=await db(_supabase.from('fat_ocorrencias').upsert(row,{onConflict:'ordem,pedido,produto'}).select('id').single(),'abrir ocorrência'); if(r.error) return;
+ OC[key(row.ordem,x.p,x.pr)]={id:r.data.id,acao:row.acao,resp:row.responsavel,prazo:row.prazo,status:'aberta',txt:row.descricao||'—',em:agoraTxt().slice(0,5),hist:row.historico};
+ fechar(); recalc(); render(); toast('Ocorrência aberta.','success'); }
+async function mudar(k,s){ const oc=OC[k]; if(!checkPerm('faturado_carregado','edit')){ toast('Sem permissão.','danger'); return; }
+ const h=[...(oc.hist||[]),agoraTxt()+' · '+(s==='resolvida'?'resolvida':'em andamento')+' por '+quem()];
+ const r=await db(_supabase.from('fat_ocorrencias').update({status:s,historico:h,atualizado_em:new Date().toISOString()}).eq('id',oc.id),'atualizar ocorrência'); if(r.error) return;
+ oc.status=s; oc.hist=h; recalc(); render(); }
+function abrirSem(ped,pr){ const s=D.semord.find(x=>x.ped===ped), l=s&&s.linhas.find(x=>x.prod===pr); if(!l) return;
+ window._oc={o:'',p:ped,pr,acao:'outro'}; abrirModalOc({...l,car:0,ord:0,av:['bad','Faturado sem ordem no ERP']},'',ped,pr,'outro'); }
+function vOc(v){ const L=[]; D.ordens.forEach(o=>o.pedidos.forEach(p=>p.linhas.forEach(l=>{ if(l.oc) L.push({o,p,l,oc:l.oc}); })));
+ const F=L.filter(x=>fOc==='todas'||(fOc==='abertas'?x.oc.status!=='resolvida':x.oc.status==='resolvida'));
+ v.innerHTML=`<div style="margin-bottom:14px"><div class="seg">${[['abertas','Abertas'],['resolvidas','Resolvidas'],['todas','Todas']].map(([k,t])=>`<button class="${fOc===k?'on':''}" onclick="fOc='${k}';render()">${t}</button>`).join('')}</div></div>
+ <div class="card" style="padding:0"><table><thead><tr><th>Aberta em</th><th>Ordem</th><th>Pedido · produto</th><th>Ação</th><th>Responsável</th><th>Status</th><th>Descrição</th><th></th></tr></thead><tbody>
+ ${F.map(x=>`<tr><td>${x.oc.em}</td><td><b>${x.o.ordem}</b><div class="sub">${x.o.placa||''}</div></td><td>${x.p.ped}<div class="sub">${x.l.prod.replace(' (Felisbina)','')}</div></td><td>${ACOES.find(a=>a[0]===x.oc.acao)[1]}</td><td>${x.oc.resp}</td>
+ <td>${dot(x.oc.status==='resolvida'?'res':x.oc.status==='andamento'?'warn':'bad',x.oc.auto?'Fechada sozinha 🤖':{aberta:'Aberta',andamento:'Em andamento',resolvida:'Resolvida'}[x.oc.status])}</td><td style="max-width:320px">${x.oc.txt}</td>
+ <td><button class="bt sm" onclick="tab='ord';fSt='todas';fDia=null;fTes=null;selO='${x.o.ordem}';render()">Abrir →</button></td></tr>`).join('')||'<tr><td colspan="8" class="sub" style="padding:18px">Nenhuma.</td></tr>'}</tbody></table></div>`; }
+function vSem(v){ v.innerHTML=`<div class="box">NFs emitidas que <b>não estão em nenhuma ordem</b> do ERP. Amostras despachadas pela portaria são reconhecidas e ficam separadas.</div>
+ <div class="card" style="padding:0"><table><thead><tr><th>Emissão</th><th>Pedido</th><th>Cliente</th><th>Produto</th><th>Tipo</th><th class="num">Faturado</th><th>Situação</th><th></th></tr></thead><tbody>
+ ${D.semord.slice().sort((a,b)=>a.amostra-b.amostra||b.emissao.localeCompare(a.emissao)).flatMap(s=>s.linhas.map(l=>`<tr><td>${dt(s.emissao)}</td><td><b>${s.ped}</b><div class="sub">NF ${l.nfs.join(', ')}</div></td><td>${s.cli}</td><td>${l.prod.replace(' (Felisbina)','')}</td><td>${(l.tes||[]).map(t=>`<span class="tag">${t}</span>`).join('')}</td><td class="num"><b>${fmt(l.fat)}</b></td>
+ <td>${s.amostra?dot('res','Amostra despachada'):dot('bad','Sem ordem no ERP')}</td><td>${s.amostra?'':(OC[key('',s.ped,l.prod)]?dot(OC[key('',s.ped,l.prod)].status==='resolvida'?'res':'bad',{aberta:'Ocorrência aberta',andamento:'Em andamento',resolvida:'Resolvida'}[OC[key('',s.ped,l.prod)].status]):`<button class="bt sm pri" onclick="abrirSem('${s.ped}','${l.prod.replace(/'/g,"\\'")}')">＋ Ocorrência</button>`)}</td></tr>`)).join('')}</tbody></table></div>`; }
+function vCanc(v){ v.innerHTML=`<div class="box">O sistema guarda cada importação. <b>NF que estava na importação anterior e sumiu</b> é marcada como cancelada. Se entrou uma NF nova para o mesmo pedido, as duas ficam ligadas. Se o produto já tinha sido carregado e não há NF nova, vira pendência.</div>
+ <div class="card" style="padding:0"><table><thead><tr><th>NF cancelada</th><th>Pedido · ordem</th><th>Produto</th><th class="num">Qtd</th><th>Emitida</th><th>Sumiu em</th><th>NF substituta</th><th>Situação</th><th></th></tr></thead><tbody>
+ ${CANC.map(c=>`<tr><td><b>${c.nf}</b></td><td>${c.ped}<div class="sub">ordem ${c.ordem}</div></td><td>${c.prod}</td><td class="num">${fmt(c.qtd)}</td><td>${c.em}</td><td>${c.sumiu}</td><td>${c.subst||'<span class="sub">nenhuma</span>'}</td>
+ <td>${c.sit==='ok'?dot('ok','Substituída — ok'):dot('bad','Carregado sem NF válida')}</td><td>${c.sit==='ok'?'':'<button class="bt sm pri">＋ Ocorrência</button>'}</td></tr>`).join('')}</tbody></table></div>
+ <div class="sub" style="margin-top:10px">A detecção funciona a partir da 2ª importação que cobre o mesmo período.</div>`; }
+
+/* ═══ DADOS — Faturado × Carregado (faturado-carregado.html) ═══
+   Faturado = fat_nf_itens (planilha de faturamento do portal importada aqui).
+   Carregado = ordens do ERP (romaneios → portaria saída) + bipagem (carregamentos.itens) + DSM (granel).
+   Tudo é montado no navegador a cada mês aberto; nada aqui altera estoque, ordem ou NF. */
+let D={ordens:[],semord:[],tes:[],granel:[]}, CANC=[], DEPARA={}, SEMDEPARA=[], IMPORTS=[], ULTIMP=null;
+const OC={};
+const TESG={501:'Venda',504:'Bonificação',509:'Doação',511:'Amostra grátis',512:'Transferência ICMS',523:'Revenda (Felisbina)',524:'Revenda (Felisbina)',566:'Nutrição animal SP',580:'Nutrição animal fora SP',570:'Consumidor final',578:'Topdry'};
+const pedNorm=p=>(String(p||'').toUpperCase().match(/^[A-Z0-9]+/)||[''])[0];
+const nfNorm=n=>String(n||'').split(' - ')[0].replace(/^0+/,'');
+const locStr=ts=>{ if(!ts) return null; const d=new Date(new Date(ts).getTime()-3*3600e3); return d.toISOString().slice(0,16).replace('T',' '); };
+const hojeS=()=>new Date().toLocaleDateString('en-CA');
+const quem=()=>{ const u=getUser()||{}; return u.nome||u.email||'—'; };
+const agoraTxt=()=>new Date().toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+async function todos(q){ const r=await selectTodos(q); if(r.error) throw r.error; return r.data||[]; }
+async function emLotes(ids,fn){ const out=[]; for(let i=0;i<ids.length;i+=150){ out.push(...await fn(ids.slice(i,i+150))); } return out; }
+function qErp(conv,q){ q=Number(q)||0; if(conv==='t_bag1250') return q/1.25; if(conv==='t_sc25') return q<=60?q*40:q; if(conv==='t_sc20') return q<=60?q*50:q; return q; }
+function kgDe(prod){ const p=prod.toLowerCase(); if(!FAB(prod)) return null; if(/1250/.test(p)) return 1250; if(/big bag/.test(p)) return 1000; const m=p.match(/(\d+)\s*kg/); return m?+m[1]:null; }
+
+async function carregarMes(m){
+ const box=document.getElementById('view'); box.innerHTML='<div class="card" style="text-align:center;padding:40px;color:var(--ink3)">⏳ Carregando '+MESES[+m.slice(5)]+' '+m.slice(0,4)+'…</div>';
+ const [y,mm]=m.split('-').map(Number), ini=m+'-01', fimD=new Date(y,mm,0).getDate(), fim=m+'-'+String(fimD).padStart(2,'0');
+ const iniU=new Date(ini+'T03:00:00Z'), fimU=new Date(new Date(fim+'T03:00:00Z').getTime()+86400e3);
+ const iniFat=new Date(new Date(ini).getTime()-5*86400e3).toISOString().slice(0,10);
+ // 1) faturamento, de-para, ocorrências, organização, importações
+ const [fat,dp,ocs,org,imps]=await Promise.all([
+  todos(_supabase.from('fat_nf_itens').select('*').gte('emissao',iniFat).lte('emissao',fim)),
+  todos(_supabase.from('fat_depara').select('*')),
+  todos(_supabase.from('fat_ocorrencias').select('*')),
+  todos(_supabase.from('fat_org').select('*')),
+  todos(_supabase.from('fat_importacoes').select('*').order('importado_em',{ascending:false}))]);
+ DEPARA={}; dp.forEach(x=>DEPARA[x.produto_protheus.trim()]=x); IMPORTS=imps; ULTIMP=imps[0]||null;
+ Object.keys(OC).forEach(k=>delete OC[k]);
+ ocs.forEach(o=>OC[key(o.ordem||'',o.pedido,o.produto)]={id:o.id,acao:o.acao,resp:o.responsavel,prazo:o.prazo,status:o.status,txt:o.descricao||'—',em:o.criado_em?new Date(o.criado_em).toLocaleDateString('pt-BR').slice(0,5):'',auto:o.auto,hist:o.historico||[]});
+ const fams=org.filter(o=>o.tipo==='familia').sort((a,b)=>a.pos-b.pos).map(o=>o.chave); if(fams.length){ FAMS=fams; if(!FAMS.includes('Outros')) FAMS.push('Outros'); }
+ Object.keys(ORG).forEach(k=>delete ORG[k]); org.filter(o=>o.tipo==='produto').forEach(o=>ORG[o.chave]={sub:o.familia,pos:o.pos});
+ // 2) portaria: saiu no mês + no pátio
+ const pSai=await todos(_supabase.from('portaria').select('id,placa,hora_chegada,hora_saida,peso_liquido,romaneio_id,status').gte('hora_saida',iniU.toISOString()).lt('hora_saida',fimU.toISOString()));
+ const pPatio=(m===hojeS().slice(0,7))?await todos(_supabase.from('portaria').select('id,placa,hora_chegada,hora_saida,peso_liquido,romaneio_id,status').is('hora_saida',null).gte('hora_chegada',iniU.toISOString())):[];
+ const PORT=[...pSai,...pPatio];
+ let roms=await emLotes(PORT.map(p=>p.id),ids=>todos(_supabase.from('romaneios').select('id,numero,placa,status,amostra,portaria_id').in('portaria_id',ids)));
+ // amostras despachadas no mês (saem pela portaria sem carregamento)
+ const amo=await todos(_supabase.from('romaneios').select('id,numero,placa,status,amostra,portaria_id,amostra_em').eq('amostra',true).gte('amostra_em',iniU.toISOString()).lt('amostra_em',fimU.toISOString()));
+ // pedidos faturados que não estão nessas ordens: procura a ordem deles (pode ter saído em outro dia)
+ const fatAtivos=fat.filter(f=>f.ativo);
+ let itens=await emLotes(roms.map(r=>r.id),ids=>todos(_supabase.from('romaneio_itens').select('romaneio_id,pedido,cliente,produto,produto_erp,quantidade').in('romaneio_id',ids)));
+ const pedsNas=new Set(itens.map(i=>pedNorm(i.pedido)));
+ const falt=[...new Set(fatAtivos.map(f=>f.ped_base).filter(p=>p&&!pedsNas.has(p)))];
+ if(falt.length){ const ex=await emLotes(falt,ps=>todos(_supabase.from('romaneio_itens').select('romaneio_id,pedido').in('pedido',ps)));
+  const novos=[...new Set(ex.map(e=>e.romaneio_id))].filter(id=>!roms.some(r=>r.id===id));
+  if(novos.length){ const r2=await emLotes(novos,ids=>todos(_supabase.from('romaneios').select('id,numero,placa,status,amostra,portaria_id').in('id',ids)));
+   roms=roms.concat(r2.filter(r=>!amo.some(a=>a.id===r.id))); amo.push(...r2.filter(r=>r.amostra&&!amo.some(a=>a.id===r.id)));
+   const p2=await emLotes(r2.map(r=>r.portaria_id).filter(Boolean),ids=>todos(_supabase.from('portaria').select('id,placa,hora_chegada,hora_saida,peso_liquido,romaneio_id,status').in('id',ids))); PORT.push(...p2);
+   itens=itens.concat(await emLotes(r2.map(r=>r.id),ids=>todos(_supabase.from('romaneio_itens').select('romaneio_id,pedido,cliente,produto,produto_erp,quantidade').in('romaneio_id',ids)))); } }
+ const amoIds=new Set(amo.map(a=>a.id)), amoPeds=new Set(itens.filter(i=>amoIds.has(i.romaneio_id)).map(i=>pedNorm(i.pedido)));
+ const romOk=roms.filter(r=>!r.amostra);
+ const nums=romOk.map(r=>r.numero), pIds=romOk.map(r=>r.portaria_id).filter(Boolean);
+ const [carr,nfsP,dsm]=await Promise.all([
+  emLotes(nums,ns=>todos(_supabase.from('carregamentos').select('ordem_numero,itens').in('ordem_numero',ns))),
+  emLotes(pIds,ids=>todos(_supabase.from('portaria_nfs').select('portaria_id,ordem,numero,pedido').in('portaria_id',ids))),
+  todos(_supabase.from('dsm_caminhoes').select('nf_numero,nf_quantidade,saida_em,cancelado_em').gte('saida_em',new Date(iniU.getTime()-5*86400e3).toISOString()).lt('saida_em',new Date(fimU.getTime()+5*86400e3).toISOString()))]);
+ // 3) faturado por pedido (ped_base) × produto do ERP
+ SEMDEPARA=[...new Set(fatAtivos.filter(f=>Number(f.tes)!==512&&!DEPARA[(f.produto||'').trim()]).map(f=>(f.produto||'').trim()))];
+ const FAT={}, FATPLACA={};
+ fatAtivos.forEach(f=>{ if(Number(f.tes)===512) return; const dpx=DEPARA[(f.produto||'').trim()]; const pe=dpx?dpx.produto_erp:(f.produto||'').trim()+' ⚠';
+  if(dpx&&dpx.conv==='t') return;  // granel vai para a lista da DSM
+  const x=((FAT[f.ped_base]=FAT[f.ped_base]||{})[pe]=FAT[f.ped_base]?.[pe]||{q:0,nfs:new Set(),tes:new Set(),valor:0,bon:0});
+  const q=qErp(dpx?dpx.conv:'un',f.qtde); x.q+=q; x.valor+=Number(f.vl_bruto)||0; x.tes.add(TESG[f.tes]||String(f.tes)); x.nfs.add(f.nf+(f.pedido!==f.ped_base?' (bonif.)':''));
+  if(f.pedido!==f.ped_base) x.bon+=q;
+  if(f.placa&&f.placa!=='---') (FATPLACA[f.ped_base]=FATPLACA[f.ped_base]||new Set()).add(f.placa.trim()); });
+ // 4) ordens
+ const portBy={}; PORT.forEach(p=>portBy[p.id]=p);
+ const ord=[], usados=new Set();
+ romOk.forEach(r=>{ const p=portBy[r.portaria_id]||{}; const its=itens.filter(i=>i.romaneio_id===r.id); const CARR={};
+  carr.filter(c=>c.ordem_numero===r.numero).forEach(c=>(c.itens||[]).forEach(it=>{ const k=pedNorm(it.pedido)+'|'+it.produto; CARR[k]=(CARR[k]||0)+(Number(it.sacos)||0); }));
+  const peds={};
+  its.forEach(i=>{ const pd=pedNorm(i.pedido); const pr=i.produto_erp||i.produto; const P=peds[pd]=peds[pd]||{cli:i.cliente,l:{}}; const l=P.l[pr]=P.l[pr]||{ord:0,car:0,fat:0,nfs:[]}; l.ord+=Number(i.quantidade)||0; });
+  Object.entries(CARR).forEach(([k,q])=>{ const [pd,pr]=k.split('|'); if(!pd) return; const P=peds[pd]=peds[pd]||{cli:'',l:{}}; const l=P.l[pr]=P.l[pr]||{ord:0,car:0,fat:0,nfs:[]}; l.car+=q; });
+  Object.keys(peds).forEach(pd=>{ if(FAT[pd]){ usados.add(pd); Object.entries(FAT[pd]).forEach(([pr,x])=>{ const l=peds[pd].l[pr]=peds[pd].l[pr]||{ord:0,car:0,fat:0,nfs:[]}; l.fat=+x.q.toFixed(2); l.nfs=[...x.nfs].sort(); l.bon=x.bon; l.tes=[...x.tes]; l.valor=x.valor; }); } });
+  const nfa=[...new Set(nfsP.filter(n=>n.portaria_id===r.portaria_id).map(n=>nfNorm(n.numero)))];
+  ord.push({ordem:r.numero,placa:p.placa||r.placa,saida:locStr(p.hora_saida),chegada:locStr(p.hora_chegada),peso:p.peso_liquido,nf_anexadas:nfa,
+   fatplaca:[...new Set(Object.keys(peds).flatMap(pd=>[...(FATPLACA[pd]||[])]))],
+   pedidos:Object.entries(peds).map(([pd,P])=>({ped:pd,cli:P.cli||'',linhas:Object.entries(P.l).map(([pr,l])=>({prod:pr,...l,kg:kgDe(pr),tes:l.tes||[],valor:l.valor||0}))}))}); });
+ // 5) faturado sem ordem
+ const semord=[];
+ Object.entries(FAT).forEach(([pd,prods])=>{ if(usados.has(pd)) return; const fs=fatAtivos.filter(f=>f.ped_base===pd);
+  semord.push({ped:pd,cli:(fs[0]?.cliente||'').replace(/^\d+-/,'').trim().slice(0,40),emissao:fs.map(f=>f.emissao).sort()[0]||ini,placa:[...(FATPLACA[pd]||[])],amostra:amoPeds.has(pd),
+   linhas:Object.entries(prods).map(([pr,x])=>({prod:pr,fat:+x.q.toFixed(2),nfs:[...x.nfs].sort(),tes:[...x.tes],valor:x.valor}))}); });
+ // 6) granel DSM
+ const dsmBy={}; dsm.filter(x=>!x.cancelado_em&&x.nf_numero).forEach(x=>dsmBy[nfNorm(x.nf_numero)]=Number(x.nf_quantidade)||null);
+ const gr={}; fatAtivos.forEach(f=>{ const dpx=DEPARA[(f.produto||'').trim()]; if(!dpx||dpx.conv!=='t') return; const g=gr[f.nf]=gr[f.nf]||{nf:f.nf,dia:f.emissao,fat:0,valor:0,cli:(f.cliente||'').replace(/^\d+-/,'').trim()}; g.fat+=Number(f.qtde)||0; g.valor+=Number(f.vl_bruto)||0; });
+ Object.values(gr).forEach(g=>{ g.erp=dsmBy[g.nf]??null; g.fat=+g.fat.toFixed(2); });
+ // 7) TES
+ const T={}; fatAtivos.filter(f=>f.emissao>=ini&&Number(f.tes)!==512).forEach(f=>{ const g=TESG[f.tes]||String(f.tes); const t=T[g]=T[g]||{tesg:g,nfs:new Set(),linhas:0,valor:0}; t.nfs.add(f.nf); t.linhas++; t.valor+=Number(f.vl_bruto)||0; });
+ D={ordens:ord,semord,granel:Object.values(gr),tes:Object.values(T).map(t=>({...t,nfs:t.nfs.size})).sort((a,b)=>b.valor-a.valor)};
+ // 8) NF canceladas (sumiram de uma importação posterior)
+ const canc=fat.filter(f=>!f.ativo&&f.cancelada_em&&(f.emissao||'')>=ini); const cg={};
+ canc.forEach(f=>{ const c=cg[f.nf]=cg[f.nf]||{nf:f.nf,ped:f.ped_base,prod:(DEPARA[(f.produto||'').trim()]||{}).produto_erp||f.produto,qtd:0,em:dt(f.emissao),sumiu:new Date(f.cancelada_em).toLocaleDateString('pt-BR').slice(0,5)}; c.qtd+=Number(f.qtde)||0; });
+ CANC=Object.values(cg).map(c=>{ const sub=fatAtivos.filter(f=>f.ped_base===c.ped&&f.nf!==c.nf); const o=ord.find(o=>o.pedidos.some(p=>p.ped===c.ped));
+  return {...c,ordem:o?o.ordem:'—',subst:sub.length?[...new Set(sub.map(f=>f.nf))].join(', '):null,sit:sub.length||!o?'ok':'bad'}; });
+ recalc(); D.ordens.sort((a,b)=>(b.saida||b.chegada||'').localeCompare(a.saida||a.chegada||''));
+ await autoFechar();
+ cab();
+}
+// ocorrência que a importação nova mostrou resolvida → fecha sozinha
+async function autoFechar(){ const ups=[];
+ D.ordens.forEach(o=>o.pedidos.forEach(p=>p.linhas.forEach(l=>{ const oc=OC[key(o.ordem,p.ped,l.prod)]; if(!oc||oc.status==='resolvida'||l.av[0]!=='ok') return;
+  oc.status='resolvida'; oc.auto=true; oc.hist=[...(oc.hist||[]),agoraTxt()+' · 🤖 fechada sozinha: faturado e carregado agora batem ('+fmt(l.fat)+')'];
+  ups.push(_supabase.from('fat_ocorrencias').update({status:'resolvida',auto:true,historico:oc.hist,atualizado_em:new Date().toISOString()}).eq('id',oc.id)); })));
+ if(ups.length){ const rs=await Promise.all(ups); const e=rs.find(r=>r.error); if(e) toast('Não consegui fechar ocorrência automática: '+e.error.message,'warning'); else toast('🤖 '+ups.length+' ocorrência(s) fechada(s) sozinhas — agora batem.','success'); recalc(); } }
+function cab(){ const [y,mm]=mesR.split('-'); document.getElementById('fc-tit').textContent='Conferência de '+MESES[+mm].toLowerCase()+'/'+y;
+ document.getElementById('fc-sync').innerHTML=ULTIMP?`<span class="dot" style="--c:#16a34a"></span>Última importação ${new Date(ULTIMP.importado_em).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})} · ${fmt(ULTIMP.linhas,0)} linhas · ${ULTIMP.importado_por||''}`:'<span class="dot" style="--c:#dc2626"></span>Nenhum faturamento importado ainda'; }
+async function trocarMes(m){ mesR=m; famF=null; try{ await carregarMes(m); }catch(e){ console.error(e); document.getElementById('view').innerHTML='<div class="card" style="color:var(--bad)">Erro ao carregar: '+(e.message||e)+'</div>'; return; } render(); }
+
+/* ─── importar planilha do portal ─── */
+function carregarScript(src){return new Promise((ok,err)=>{if([...document.scripts].some(x=>x.src===src))return ok();const x=document.createElement('script');x.src=src;x.onload=ok;x.onerror=()=>err(new Error('Não carregou '+src));document.head.appendChild(x);});}
+async function importar(file){
+ if(!checkPerm('faturado_carregado','edit')){ toast('Sem permissão para importar.','danger'); return; }
+ const btn=document.getElementById('bt-imp'); btn.disabled=true; btn.innerHTML='⏳ Lendo planilha…';
+ try{
+  await carregarScript('https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js');
+  const wb=XLSX.read(await file.arrayBuffer(),{type:'array',cellDates:true});
+  const rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:null,raw:true});
+  const col=(r,n)=>{ const k=Object.keys(r).find(k=>k.trim().toLowerCase()===n.toLowerCase()); return k?r[k]:null; };
+  const dt2=v=>{ if(v==null||v==='---'||v==='') return null; if(v instanceof Date) return new Date(v.getTime()-v.getTimezoneOffset()*60000).toISOString().slice(0,10); const m=String(v).match(/(\d{2})\/(\d{2})\/(\d{4})/); return m?`${m[3]}-${m[2]}-${m[1]}`:null; };
+  const num=v=>{ if(v==null||v==='---') return null; if(typeof v==='number') return v; const s=String(v).trim(); return s?Number(s.replace(/\./g,'').replace(',','.')):null; };
+  const L=rows.filter(r=>col(r,'NF')&&typeof col(r,'Qtde')==='number').map(r=>{ const ch=String(col(r,'NF')).trim(); return {chave:ch,nf:nfNorm(ch),item:(ch.split(' - ')[1]||'').trim(),pedido:pedNorm(col(r,'Pedido')),
+   emissao:dt2(col(r,'Emissão')),emissao_ped:dt2(col(r,'Emissão PED')),cnpj:String(col(r,'CNPJ')??'').replace(/\D/g,''),cliente:String(col(r,'Cliente')||'').trim(),cidade:String(col(r,'Cidade/UF')||'').trim(),
+   produto:String(col(r,'Produto')||'').replace(/\s+/g,' ').trim(),tes:parseInt(col(r,'TES'))||null,qtde:num(col(r,'Qtde')),vl_venda:num(col(r,'Vl. Venda')),vl_bruto:num(col(r,'Vl. Bruto')),
+   cond_pag:String(col(r,'Cond. Pagamento')||'').trim(),representante:String(col(r,'Representante')||'').trim(),placa:(String(col(r,'Placa')||'').trim().replace('---',''))||null,motorista:(String(col(r,'Motorista')||'').trim().replace('---',''))||null,
+   data_saida:dt2(col(r,'Data Saída')),peso_liq:num(col(r,'Peso Líquido'))}; });
+  if(!L.length) throw new Error('não achei as colunas NF / Pedido / Qtde — é o relatório de faturamento do portal?');
+  // produto sem de-para (TES 512 fica fora)
+  // bonificação (pedido B…/C…) → pedido de venda do mesmo cliente (até 5 dias)
+  const A=L.filter(x=>/^A/.test(x.pedido));
+  L.forEach(x=>{ x.ped_base=x.pedido; if(/^[BC]/.test(x.pedido)){ const c=A.filter(a=>a.cnpj===x.cnpj&&a.emissao&&x.emissao&&Math.abs(new Date(a.emissao)-new Date(x.emissao))<=5*86400e3).sort((a,b)=>Math.abs(new Date(a.emissao)-new Date(x.emissao))-Math.abs(new Date(b.emissao)-new Date(x.emissao))); if(c[0]) x.ped_base=c[0].pedido; } });
+  const ems=L.map(x=>x.emissao).filter(Boolean).sort(), pi=ems[0], pf=ems[ems.length-1];
+  if(!(await erpConfirm(`Importar ${L.length} linhas (${new Set(L.map(x=>x.nf)).size} NFs) de ${dt(pi)} a ${dt(pf)}?\n\nA planilha precisa ser o relatório COMPLETO do período: NF que já estava no sistema nesse período e não vier nesta planilha será marcada como CANCELADA.`,{titulo:'Importar faturamento',ok:'Importar'}))) return;
+  btn.innerHTML='⏳ Gravando…';
+  const ex=await todos(_supabase.from('fat_nf_itens').select('chave,ativo').gte('emissao',pi).lte('emissao',pf));
+  const ch=new Set(L.map(x=>x.chave)), sumiram=ex.filter(e=>e.ativo&&!ch.has(e.chave)).map(e=>e.chave), jaTinha=new Set(ex.map(e=>e.chave));
+  const imp=await db(_supabase.from('fat_importacoes').insert({arquivo:file.name,periodo_ini:pi,periodo_fim:pf,linhas:L.length,nfs:new Set(L.map(x=>x.nf)).size,novas:L.filter(x=>!jaTinha.has(x.chave)).length,canceladas:sumiram.length,importado_por:quem()}).select('id').single(),'registrar importação');
+  if(imp.error) throw imp.error;
+  const agora=new Date().toISOString();
+  for(let i=0;i<L.length;i+=300){ const r=await db(_supabase.from('fat_nf_itens').upsert(L.slice(i,i+300).map(x=>({...x,importacao_id:imp.data.id,ativo:true,cancelada_em:null,atualizado_em:agora})),{onConflict:'chave'}),'gravar NFs'); if(r.error) throw r.error; }
+  for(let i=0;i<sumiram.length;i+=150){ const r=await db(_supabase.from('fat_nf_itens').update({ativo:false,cancelada_em:agora,atualizado_em:agora}).in('chave',sumiram.slice(i,i+150)),'marcar canceladas'); if(r.error) throw r.error; }
+  await addLog('IMPORT','FATURADO_CARREGADO',imp.data.id,`Faturamento importado: ${file.name} · ${L.length} linhas · ${dt(pi)} a ${dt(pf)} · ${sumiram.length} canceladas`);
+  toast(`✅ Importado: ${L.length} linhas${sumiram.length?' · '+sumiram.length+' linha(s) de NF cancelada(s)':''}.`,'success');
+  await trocarMes(pf.slice(0,7));
+ }catch(e){ console.error(e); toast('Importação falhou: '+(e.message||e),'danger'); }
+ finally{ btn.disabled=false; btn.innerHTML='<span class="ic">⬆</span>Importar faturamento'; document.getElementById('fc-arq').value=''; }
+}
+
+/* ─── de-para: produto do Protheus sem produto do ERP ─── */
+async function vDepara(){ const [prods,fel]=await Promise.all([todos(_supabase.from('produtos').select('nome').order('nome')),todos(_supabase.from('felis_itens').select('nome,categoria').order('nome'))]);
+ const ops=[...prods.map(p=>p.nome),...fel.map(f=>f.nome+' (Felisbina)')];
+ return {t:'🔗 Ligar produto do Protheus ao ERP',h:()=>`<div class="box">Estes nomes vieram na planilha e ainda não têm produto do ERP. Ligue uma vez — fica salvo para as próximas importações.</div>
+ <div class="card" style="padding:0"><table class="pt"><thead><tr><th>Nome no Protheus</th><th>Produto no ERP</th><th>Unidade na planilha</th><th></th></tr></thead><tbody>
+ ${SEMDEPARA.map((n,i)=>`<tr><td><b>${n}</b></td><td><input class="in" list="dp-ops" id="dp-p-${i}" placeholder="escolha o produto"></td>
+ <td><select class="in" id="dp-c-${i}"><option value="un">quantidade (un/saco)</option><option value="t_bag">toneladas → bag 1000 kg</option><option value="t_bag1250">toneladas → bag 1250 kg</option><option value="t_sc25">toneladas → saco 25 kg</option><option value="t_sc20">toneladas → saco 20 kg</option><option value="t">granel (t)</option></select></td>
+ <td><button class="bt sm pri" onclick="salvarDepara(${i})">Salvar</button></td></tr>`).join('')||'<tr><td colspan="4" class="sub" style="padding:16px">Tudo ligado ✔</td></tr>'}</tbody></table></div>
+ <datalist id="dp-ops">${ops.map(o=>`<option value="${o.replace(/"/g,'&quot;')}">`).join('')}</datalist>`}; }
+async function salvarDepara(i){ const n=SEMDEPARA[i], p=document.getElementById('dp-p-'+i).value.trim(), c=document.getElementById('dp-c-'+i).value; if(!p){ toast('Escolha o produto do ERP.','warning'); return; }
+ const r=await db(_supabase.from('fat_depara').upsert({produto_protheus:n,produto_erp:p,conv:c,atualizado_por:quem(),atualizado_em:new Date().toISOString()},{onConflict:'produto_protheus'}),'salvar de-para'); if(r.error) return;
+ toast('Ligado: '+n+' → '+p,'success'); navClose(); await trocarMes(mesR); }
+
+/* ─── organização (salva para todos) ─── */
+let _orgT=null;
+function salvarOrg(){ clearTimeout(_orgT); _orgT=setTimeout(async()=>{ if(!checkPerm('faturado_carregado','edit')) return;
+ const rows=[...FAMS.map((f,i)=>({tipo:'familia',chave:f,familia:null,pos:i})),...Object.entries(ORG).map(([p,o])=>({tipo:'produto',chave:p,familia:o.sub,pos:o.pos??null}))];
+ const d=await _supabase.from('fat_org').delete().eq('tipo','familia'); if(d.error){ toast('Não salvei a organização: '+d.error.message,'warning'); return; }
+ const r=await _supabase.from('fat_org').upsert(rows.map(x=>({...x,atualizado_em:new Date().toISOString()})),{onConflict:'tipo,chave'}); if(r.error) toast('Não salvei a organização: '+r.error.message,'warning'); },600); }
+
+initSidebar('faturado-carregado.html');
+trocarMes(mesR);
+</script>
+</body>
+</html>

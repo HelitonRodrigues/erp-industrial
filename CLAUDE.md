@@ -396,6 +396,11 @@ Pesagem saco a saco da **Linha 3** (2 bicos). Sem Node-RED.
 7. **Não esconder falha.** Nada de `.filter(Boolean)` ou `try/catch` vazio para
    silenciar elemento ausente ou erro de query. Se falhou, tem que aparecer.
 8. Nunca digitar ou manipular senha e credencial do Heliton — pedir a ele.
+9. **Modal sempre abre na frente (regra do Heliton, 24/12/2026).** Qualquer modal/janela aberto a partir de outro
+   (ocorrência, confirmação, detalhe, “abrir ordem”…) fica SEMPRE por cima do que já está aberto — nunca atrás.
+   Implementação: contador global de z-index (`frente(id)` → `style.zIndex=++ZTOP`) chamado em toda abertura;
+   navegação em camadas dentro do mesmo modal (Produto › Pedido › Ordem) com trilha clicável e “← Voltar”.
+   Vale para telas novas e para qualquer modal mexido daqui para frente.
 
 ## Escopo — o que NÃO construir
 
@@ -1235,6 +1240,17 @@ fábrica específica. Não generalizar.
 - portaria.html (SADM/ADM): 🚧 na linha do Histórico (finalizado) e "🚧 Caminhão quebrou" na ficha; faixa amarela no topo da fila enquanto aberta, com ✔ Resolver. fechamento.html: folha "🚧 CARGA FORA DA FÁBRICA" (impressa) + aviso; `retorno_carga` entra no cálculo (carregamento do dia negativo). lancamento-dia.html: aviso na etapa de produto acabado + `retorno_carga` no cálculo.
 - (26/11) carregamento.html `linhasRomaneio`: a conta do pallet por pedido ("N plt" valendo para o pedido, pallet misto) só usa linhas de SACO (`/\d\s*kg/`, não bag). Antes o Vedamassa 18L/3,6L do mesmo pedido herdava o pallet da Liga (209/201) e 1 "sem QR" virava 209 un — carga 028606 de 25/11 corrigida no banco (3,6L A01N3L 8, 18L A01N3L 10, 18L A01N3Q 6).
 
+## Faturado × Carregado — faturado-carregado.html (24/12/2026, migração 221)
+Confere o FATURADO (Protheus) com o CARREGADO (ERP). Só leitura do resto do ERP: não mexe em estoque, ordem, NF nem portaria.
+- **Faturado** = planilha "RELATÓRIO FATURAMENTO" do portal (vem de quem tem acesso) → botão ⬆ Importar → `fat_nf_itens` (upsert pela `chave` = texto da coluna NF, ex.: `000085347 - 03/01`). Última linha (total) ignorada. Cada importação grava `fat_importacoes`.
+- **NF cancelada** = linha que estava no sistema no período da planilha e não veio na planilha nova → `ativo=false`, `cancelada_em`. Por isso a planilha precisa ser o relatório COMPLETO do período (o import avisa).
+- **Bonificação/transferência** (pedido B…/C…) → `ped_base` = pedido A… do mesmo CNPJ em até 5 dias. TES 512 fica fora.
+- **De-para** `fat_depara` (nome Protheus → produto ERP + `conv`: un, t_bag, t_bag1250, t_sc25/t_sc20 (≤60 = toneladas), t = granel DSM). Produto sem de-para aparece com ⚠ e um aviso "Ligar produtos" — liga uma vez, fica salvo.
+- **Carregado** = ordens que saíram na portaria no mês (romaneios/romaneio_itens + bipagem `carregamentos.itens` + `portaria_nfs`); pedido faturado fora dessas ordens é procurado em `romaneio_itens` (ordem de amostra = amostra). Granel = `dsm_caminhoes` pelo número da NF.
+- **Ocorrências** `fat_ocorrencias` (único ordem+pedido+produto; ordem '' = faturado sem ordem): ação, responsável, prazo, histórico com nome real. Fecha sozinha (🤖, `auto=true`) quando a importação seguinte mostra que bate.
+- **Organização Felisbina** (famílias + ordem por arrastar) salva em `fat_org` para todos.
+- CSS todo dentro de `.fc` (não vaza para o ERP). Modal sempre na frente (regra nº 9).
+
 ## ⛔ REGRA DE OURO — Carga = Ordem (26/11/2026)
 **Sempre é carregado o que está na ordem.** Carregamento e Portaria têm que bater com a ordem **pedido a pedido, produto a produto**. Nunca deixar passar a mais.
 - Casos que geraram a regra: 028570 (A01N0R Liga 10kg 200 → 360 na carga), 028589 (A01MYE 400 → 540; A01MYI c/ impermeabilizante 50 → 200 sem QR), 028607 (sem QR 600 → 400). Corrigidos no banco para a ordem (itens `sacos`/`sacos_extra` + `portaria.peso_esperado`); o que passou volta ao estoque pela conta da carga.
@@ -1372,3 +1388,5 @@ fábrica específica. Não generalizar.
 - 23/12/2026 Estoque acabado (lancamento-dia.html e fechamento.html): item de carga que não é produto da fábrica (fora do cadastro de produtos/PA_FAB — ex.: 'ORIGINAL ACQUABLOCK 18L', carga de 10/12 sem a marca '(Felisbina)') não entra mais no carregado nem aparece em OUTROS; é da Felisbina.
 - 23/12/2026 Felisbina — ficha completada pela planilha (migration 220): Liga Original 50g (MS) e Sikalmax 50g projeção (embalagem 1/1 + caixa 1/50), Stand Pouch 10 doses (Caixa Padrão 001 1/160), Chapistec 1,8L (Caixa 002 1/10), Veda Massa 1L (Caixa 002 1/20), Preparador Selador/Fundo 3,6L/18L e Massa Acrílica/Corrida 5/25KG (lata + tampa 1/1). lancamento-dia: item com ficha conta como produção (felis_lancar baixa os insumos); sem ficha (Tintas, PU40, adesivo) segue como entrada de revenda.
 - 23/12/2026 laboratorio.html — laudo automático não saiu para os lotes 20261223B01 e 20261223B02 (Big Bag Branco 01/02, tudo aprovado). Causa: a lista de pallets aprovados do mês (carregarLaudos → _lauAprov) vinha cortada em 1000 linhas (dez/2026 já tem 2.688 aprovados); as OPs novas ficavam "sem aprovação", fora dos grupos, e o laudo nunca era montado (nem rascunho). Corrigido com selectTodos (paginado) em _lauAprov, _lauGerarFaltantes e _lauPendentesDoGrupo. Ao abrir o Laboratório a varredura gera os que faltam (inclusive lotes antigos que ficaram sem laudo pelo mesmo corte, ex.: set/2026).
+- 24/12/2026 Regra de tela nº 9 (Protocolo): modal sempre abre na frente do que já está aberto; drill-down em camadas no mesmo modal (prévia Faturado × Carregado v6).
+- 24/12/2026 Novo módulo Faturado × Carregado (faturado-carregado.html, logística ✅, migração 221: fat_importacoes, fat_nf_itens, fat_depara (47 ligações), fat_ocorrencias, fat_org). Import da planilha do portal, NF cancelada por sumiço, de-para, ocorrências persistentes com fechamento automático.
