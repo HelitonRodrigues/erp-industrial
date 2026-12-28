@@ -2697,6 +2697,8 @@ function _avisoSimulacaoAtiva() {
 }
 
 function renderResumoTopo(r) {
+  /* (28/12) no Planejado × Realizado os avisos viram pendências da própria aba e a faixa do plano sai (tela enxuta) */
+  if (state.tab === 'real') return _avisoVinculoPorNome();
   const t = r.plano.totais;
   const tonTotal = r.plano.tonelagem.tonTotal;
   const alvoCor = r.alvo.dentroDoAlvo ? 'var(--success)' : 'var(--danger)';
@@ -3941,6 +3943,25 @@ function _realConsolidar(r) {
              unidade: casados.length ? casados[0].unidade : (x.item.unidade || '') };
   });
 
+  /* (28/12) Insumo direto baixado por OP de um produto que o plano não cobre (ex.: pallet em Big Bag): vira um item
+     "fora do plano" com plano zero — entra no custo realizado e no custo do produto, em vez de ficar de fora. */
+  const _orfD = {};
+  donosDoConsumo.forEach((d) => {
+    if (d.donos.length || d.ignorado || d.familia === 'outro' || !d.bucket) return;
+    d._virt = true;
+    const k = d.c.insumoId + '|' + d.bucket;
+    (_orfD[k] = _orfD[k] || { nome: d.c.nome, bk: d.bucket, lancs: [] }).lancs.push(d.c);
+  });
+  Object.entries(_orfD).forEach(([k, o]) => {
+    const un0 = o.lancs[0].unidade || '';
+    const item = { id: 'orf_' + k.replace(/[^a-z0-9]/gi, ''), insumo: `${o.nome} — ${DESTINOS[o.bk] || o.bk} (fora do plano)`, tipoRateio: 'direto', classificacao: 'VARIAVEL', produtoBase: o.bk, _orfao: true, unidade: un0 };
+    const porLinha = {}; let q = 0, v = 0;
+    o.lancs.forEach((c) => { const ln = c.linha || '(sem linha)'; porLinha[ln] = porLinha[ln] || { qtd: 0, valor: 0, teorico: 0 }; porLinha[ln].qtd += c.qtd; porLinha[ln].valor += c.qtd * c.custoUnit; q += c.qtd; v += c.qtd * c.custoUnit; });
+    const obs = `${_fmtQ(q, un0)} ${un0} baixados por OP de ${DESTINOS[o.bk] || o.bk} — o plano não tem este insumo para este produto; entra no custo realizado com plano zero`;
+    diretos.push({ item, planValor: 0, planQtd: 0, buckets: [o.bk], realPorLinha: porLinha, realQtd: q, realValor: v, teoricoQtd: 0, tipoLanc: 'direto',
+                   lancs: o.lancs.map((c) => ({ ...c, _fatia: 1, _brutoQtd: c.qtd })), origem: REAL_ORIGEM.AUTO, obs, obsPorLinha: {}, unidade: un0 });
+  });
+
   // ---- insumos COMPARTILHADOS ----
   const compartPlan = r.plano.resultadosItens.filter((x) => x.item.tipoRateio === 'compartilhado' && !x.item.removido);
   const compart = compartPlan.map((x) => {
@@ -4106,7 +4127,7 @@ function _realConsolidar(r) {
   /* Consumo lançado que NENHUM item do plano reclamou. Sem isso ele sumiria em
      silêncio — e sumir em silêncio é o que essa aba existe pra evitar. */
   const reclamados = new Set();
-  donosDoConsumo.forEach((d) => { if (d.donos.length || d.ignorado) reclamados.add(d.c); });
+  donosDoConsumo.forEach((d) => { if (d.donos.length || d.ignorado || d._virt) reclamados.add(d.c); });
   (real ? (real.consumo || []) : []).forEach((c) => {
     Object.values(REAL_FONTE_COMPART).forEach((cfg) => {
       if (cfg.insumo && cfg.insumo.test(c.nome)) reclamados.add(c);
@@ -4447,7 +4468,8 @@ function _realPorBucket(r, cons, escopo) {
       const v = Number(d.valor) || 0; if (Math.abs(v) < 1e-9) return;
       const it = d.reg.item, fixo = it.classificacao === 'FIXO';
       let w = {}, ws = 0;
-      if (it.tipoRateio === 'direto') {
+      if (it._orfao && it.produtoBase && bs[it.produtoBase] && bs[it.produtoBase].ton > 0) { w = { [it.produtoBase]: 1 }; ws = 1; }
+      else if (it.tipoRateio === 'direto') {
         const x = resItem[it.id];
         Object.entries(bs).forEach(([bk, c]) => { const tp = r.plano.tonelagem['ton' + bk] || 0; const pv = x && tp > 0 ? Math.max(0, (x.calc.linhas[bk] || 0) / tp) : 0; w[bk] = pv * c.ton; ws += w[bk]; });
       }
@@ -4553,7 +4575,7 @@ function renderResultadoReal(r, cons, escopo, fDU) {
   D.bks.forEach((bk) => {
     const P = D.plan[bk] || { var: 0, fix: 0, un: 0, ton: 0 }, R = D.real.porBucket[bk] || { var: 0, fix: 0, un: 0, ton: 0 }, E = D.expB[bk] || { un: 0, ton: 0, cargas: new Set() };
     const un = UNIDADE_LABEL[bk], dec = bk === 'CAULIMGRANEL' ? 2 : 0;
-    const pUn = P.un * fDU, pTon = P.ton * fDU, pVar = P.var * fDU, pFix = P.fix * fDU, pTot = pVar + pFix;
+    const pUn = P.un * fDU, pTon = P.ton * fDU, pVar = P.un > 0 ? P.var * R.un / P.un : 0, pFix = P.fix * fDU, pTot = pVar + pFix;   // (28/12) custo: plano ajustado à produção (mesma base da aba)
     const rTot = R.var + R.fix;
     const cuP = P.un > 0 ? (P.var + P.fix) / P.un : 0, cuR = R.un > 0 ? rTot / R.un : null;
     const cvP = P.un > 0 ? P.var / P.un : 0, cvR = R.un > 0 ? R.var / R.un : null;
@@ -4570,7 +4592,7 @@ function renderResultadoReal(r, cons, escopo, fDU) {
     const clique = `onclick="state._capNav=[{tipo:'bucket',a:'${_capEsc(escopo)}',b:'${bk}'}];render();" style="cursor:pointer;" title="Clique para ver a composição do custo (plano × realizado, item a item)"`;
     cardsRes.push(`<div class="card cp-card" ${clique}>
       <div class="cp-card-header"><strong>${DESTINOS[bk]}</strong><span class="cp-muted" style="font-size:10px;">${esc(nomeEsc)} · 🔍 composição</span></div>
-      <table class="cp-tab-real"><thead><tr><th></th><th class="cp-num">Plano${fDU < 1 ? ' até hoje' : ''}</th><th class="cp-num">Realizado</th><th class="cp-num">Desvio</th></tr></thead><tbody>
+      <table class="cp-tab-real"><thead><tr><th></th><th class="cp-num" title="Produção: plano do período · Custo: plano ajustado à produção (variável) + fixo pela fração do mês">Plano</th><th class="cp-num">Realizado</th><th class="cp-num">Desvio</th></tr></thead><tbody>
         ${tr(`Produzido (${un}s)`, pUn, R.un, (v) => fmtNum(v, dec), false)}
         ${tr('Toneladas', pTon, R.ton, (v) => fmtNum(v, 2), false)}
         ${tr('Custo total', pTot, rTot, fmtBRL, true, true)}
@@ -4643,17 +4665,17 @@ function _capTelaBucket(nav) {
   const P = D.plan[bk] || { itens: {}, un: 0, ton: 0, var: 0, fix: 0 }, R = D.real.porBucket[bk] || { itens: {}, un: 0, ton: 0, var: 0, fix: 0 };
   const ids = [...new Set([...Object.keys(P.itens), ...Object.keys(R.itens)])];
   const un = UNIDADE_LABEL[bk];
-  const linhas = ids.map((id) => { const p = P.itens[id], q = R.itens[id]; const it = (p || q).item; return { id, it, plan: (p ? p.valor : 0) * fDU, real: q ? q.valor : 0, fixo: (p || q).fixo }; })
+  const linhas = ids.map((id) => { const p = P.itens[id], q = R.itens[id]; const it = (p || q).item; const fx = (p || q).fixo; return { id, it, plan: (p ? p.valor : 0) * (fx ? fDU : (P.un > 0 ? R.un / P.un : 0)), real: q ? q.valor : 0, fixo: fx }; })   // (28/12) plano ajustado: variável × produzido/planejado, fixo × fração do mês
     .sort((a, b) => Math.max(Math.abs(b.real), Math.abs(b.plan)) - Math.max(Math.abs(a.real), Math.abs(a.plan)));
   const tp = linhas.reduce((a, x) => a + x.plan, 0), trr = linhas.reduce((a, x) => a + x.real, 0);
   return `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
       ${_capKpi('Produzido', fmtNum(R.un, bk === 'CAULIMGRANEL' ? 2 : 0) + ' ' + un + 's', `plano ${fmtNum(P.un * fDU, 0)}`)}
-      ${_capKpi('Custo realizado', fmtBRL(trr), `plano ${fmtBRL(tp)}`)}
+      ${_capKpi('Custo realizado', fmtBRL(trr), `plano ajustado ${fmtBRL(tp)}`)}
       ${_capKpi('Custo / ' + un, R.un > 0 ? fmtBRL(trr / R.un) : '—', `plano ${P.un > 0 ? fmtBRL((P.var + P.fix) / P.un) : '—'}`)}
       ${_capKpi('Desvio', fmtBRL(trr - tp), trr - tp > 0 ? 'gastou mais' : 'gastou menos', trr - tp > 0 ? 'var(--danger)' : 'var(--success)')}
     </div>
-    <p class="cp-ajuda">Fatia de cada item no custo de <strong>${DESTINOS[bk]}</strong> (${escopo === '__TOTAL__' ? 'fábrica' : esc(escopo)}). Insumo direto vai para os produtos que ele alimenta; compartilhado, pela tonelagem. Clique num item para abrir o detalhe dele (lançamentos, lotes, notas).</p>
-    <div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Item</th><th>Tipo</th><th class="cp-num">Plano${fDU < 1 ? ' até hoje' : ''}</th><th class="cp-num">Realizado</th><th class="cp-num">Desvio</th><th class="cp-num">R$/${un} real</th></tr></thead>
+    <p class="cp-ajuda">Fatia de cada item no custo de <strong>${DESTINOS[bk]}</strong> (${escopo === '__TOTAL__' ? 'fábrica' : esc(escopo)}). Insumo direto vai para os produtos que ele alimenta; compartilhado, pela tonelagem. Plano ajustado = o que o plano gastaria para a produção que saiu (fixo pela fração do mês). Clique num item para abrir o detalhe dele (lançamentos, lotes, notas).</p>
+    <div class="table-wrap"><table style="font-size:12px;"><thead><tr><th>Item</th><th>Tipo</th><th class="cp-num" title="Variável: plano do mês × produzido ÷ planejado · Fixo: plano × fração do mês">Plano ajustado</th><th class="cp-num">Realizado</th><th class="cp-num">Desvio</th><th class="cp-num">R$/${un} real</th></tr></thead>
     <tbody>${linhas.map((x) => { const d = x.real - x.plan; return `<tr style="cursor:pointer;" onclick="capIr('insumo','${_capEsc(escopo)}','${_capEsc(x.id)}')"><td><strong class="cp-cap-lnk">${esc(_nomeInsumoLimpo(x.it.insumo))}</strong></td><td class="cp-muted">${x.it.tipoRateio === 'direto' ? 'direto' : 'compartilhado'} · ${x.fixo ? 'fixo' : 'variável'}</td>
       <td class="cp-num">${fmtBRL(x.plan)}</td><td class="cp-num"><strong>${fmtBRL(x.real)}</strong></td><td class="cp-num" style="color:${Math.abs(d) < 0.005 ? '#64748b' : d > 0 ? 'var(--danger)' : 'var(--success)'};font-weight:700;">${Math.abs(d) < 0.005 ? '—' : (d > 0 ? '+' : '') + fmtBRL(d)}</td><td class="cp-num">${R.un > 0 ? fmtBRL(x.real / R.un) : '—'}</td></tr>`; }).join('')}</tbody>
     <tfoot><tr style="font-weight:800;"><td colspan="2">Total</td><td class="cp-num">${fmtBRL(tp)}</td><td class="cp-num">${fmtBRL(trr)}</td><td class="cp-num">${fmtBRL(trr - tp)}</td><td class="cp-num">${R.un > 0 ? fmtBRL(trr / R.un) : '—'}</td></tr></tfoot></table></div>`;
@@ -4663,138 +4685,140 @@ function renderPlanRealizado(r) {
   if (!state.blocos.length) {
     return `<div class="card"><div class="empty-state"><div class="empty-icon">⚖️</div><h3>Nenhuma linha configurada</h3><p>O planejado desta aba vem da <strong>Configuração da Linha</strong> — configure a Capacidade primeiro.</p></div></div>`;
   }
+  /* (28/12) Tela enxuta: 5 números numa base só, por produto, maiores desvios, pendências — o detalhe completo fica
+     nas seções fechadas embaixo. BASE ÚNICA: custo realizado × PLANO AJUSTADO À PRODUÇÃO (variável acompanha o que
+     saiu; fixo e sem fonte entram pela fração do mês). Volume e faturamento comparam com o plano do período. */
   const cons = _realConsolidar(r);
   const escopo = (state._realEscopo && (state._realEscopo === '__TOTAL__' || cons.linhas.includes(state._realEscopo))) ? state._realEscopo : '__TOTAL__';
   const k = cons.kpi[escopo] || {};
-  const per = _realPeriodo();
   const real = state._real;
   const cob = _realCobertura();
-
-  const botoes = ['__TOTAL__', ...cons.linhas].map((e) => {
-    const kk = cons.kpi[e] || {};
-    const at = e === escopo;
-    return `<button class="btn ${at ? 'btn-primary' : 'btn-secondary'} btn-sm" style="text-align:left;" onclick="setRealEscopo('${e}')">
-      ${e === '__TOTAL__' ? '🏭 Total da fábrica' : '🏭 ' + esc(e)}
-      <div style="font-size:10px;font-weight:500;opacity:.85;">${fmtNum(kk.tonR || 0, 1)} de ${fmtNum(kk.tonP || 0, 1)} ton</div></button>`;
-  }).join('');
-
-  const cab = `<div class="card" style="margin-bottom:14px;">
-    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
-      <div>
-        <h3 class="cp-h3" style="margin:0;">⚖️ Planejado × Realizado <span class="cp-muted">— ${String(state.mes).padStart(2, '0')}/${state.ano}</span></h3>
-        <p class="cp-ajuda" style="margin:2px 0 0;">O <strong>planejado</strong> é a configuração por linha deste planejamento. O <strong>realizado</strong> é o que os outros módulos lançaram no mês. Cada valor diz de onde veio.</p>
-      </div>
-      <div class="cp-field-row" style="gap:6px;flex-wrap:wrap;">
-        <button class="btn btn-secondary btn-sm" onclick="carregarRealizado(true)">${state._realCarregando ? '⏳ Buscando...' : '↻ Atualizar do banco'}</button>
-        <button class="btn btn-ghost btn-sm" onclick="limparRealAjustes()">🧹 Limpar ajustes</button>
-        <button class="btn btn-secondary btn-sm" onclick="imprimirRelatorioPlanRealizado()">🖨️ PDF do mês (geral + por linha)</button>
-      </div>
-    </div>
-    ${!real ? alertBox('atencao', 'Realizado ainda não carregado — clique em <strong>Atualizar do banco</strong>.')
-      : real.erro ? alertBox('critico', `Erro ao buscar o realizado: ${esc(real.erro)}`)
-      : `<p class="cp-ajuda" style="margin-top:6px;">Fontes lidas: <strong>${real.ops.length}</strong> OP(s) de produção, <strong>${real.consumo.length}</strong> baixa(s) de insumo, <strong>${real.desgaste.length}</strong> registro(s) de desgaste, <strong>${real.diesel.length}</strong> abastecimento(s).</p>`}
-    ${cons.prodReal.semMapa.length ? alertBox('atencao', `Produzido mas <strong>sem linha de custo mapeada</strong>: ${cons.prodReal.semMapa.map(esc).join(', ')}. Mapeie na aba Capacidade — enquanto isso essa produção fica fora do realizado.`) : ''}
-    ${real && !cob.fechado ? alertBox('atencao', `📅 <strong>Mês em aberto:</strong> ${cob.cobertos} de ${cob.uteis} dias úteis com produção lançada (${fmtPct(cob.fracao, 2)}).
-      Os itens <strong>sem fonte</strong> — arrendamento, folha, manutenção, energia — entram com o valor cheio do mês, então o custo é de mês inteiro contra uma produção parcial:
-      <strong>o Alvo realizado só é comparável com o mês fechado</strong>.
-      <label style="margin-left:8px;white-space:nowrap;"><input type="checkbox" ${_realProRataOn() ? 'checked' : ''} onchange="toggleRealProRata()"> comparar só os dias úteis já trabalhados (${fmtPct(cob.fracao, 2)}) — desmarque para ver o mês cheio</label>`) : ''}
-    <div class="cp-field-row" style="margin-top:10px;flex-wrap:wrap;gap:6px;">${botoes}</div>
-  </div>`;
-
-  const kpiCard = (rot, plan, realv, fmt, menorMelhor, sub) => {
-    const d = (realv || 0) - (plan || 0);
-    const bom = menorMelhor ? d <= 0 : d >= 0;
-    const cor = Math.abs(d) < 1e-9 ? '#64748b' : (bom ? 'var(--success)' : 'var(--danger)');
-    return `<div class="card cp-card">
-      <div class="cp-kpi-linha"><span>${rot}</span><strong>${fmt(realv)}</strong></div>
-      <div class="cp-muted" style="font-size:11px;">plano ${fmt(plan)} · <span style="color:${cor};font-weight:700;">${d > 0 ? '+' : ''}${fmt(d)}</span>${sub ? ' · ' + sub : ''}</div>
-    </div>`;
-  };
-  const alvoTexto = (v) => v == null ? '—' : fmtPct(v, 2);
-  const dentro = k.alvoR != null && k.alvoR <= (Number(state.alvoMaximoPct) || 0) / 100;
   try { _realFotoDashboard(cons, cob); } catch (e) { console.warn('[realizado → dashboard]', e); }
-
-  // (17/11) plano até hoje = plano do mês × dias úteis com produção ÷ dias úteis do mês (padrão com o mês em aberto)
   const fDU = (real && _realProRataOn() && !cob.fechado && cob.uteis > 0) ? cob.fracao : 1;
-  const subDU = fDU < 1 ? `<b>até hoje</b> (${cob.cobertos} de ${cob.uteis} dias úteis)` : '';
-  const kpis = `${fDU < 1 ? `<div style="margin:-4px 0 10px;font-size:12.5px;color:#1e3a8a;background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:8px 12px;">📅 Comparando com o <b>plano até hoje</b>: ${cob.cobertos} de ${cob.uteis} dias úteis (${fmtPct(fDU, 1)} do mês). <a href="javascript:void 0" onclick="toggleRealProRata()">Ver o mês cheio</a></div>` : (real && !cob.fechado ? `<div style="margin:-4px 0 10px;font-size:12.5px;color:#475569;">📅 Mostrando o <b>mês cheio</b>. <a href="javascript:void 0" onclick="toggleRealProRata()">Comparar só os dias úteis já trabalhados</a></div>` : '')}
-  <div class="cp-grid-cards" style="margin-bottom:14px;">
-    ${kpiCard('Tonelagem', k.tonP * fDU, k.tonR, (v) => fmtNum(v || 0, 1) + ' toneladas', false, subDU)}
-    ${kpiCard('Custo total', k.custoP * fDU, k.custoR, fmtBRL, true, subDU)}
-    ${kpiCard('Custo / tonelada', k.custoTonP, k.custoTonR, fmtBRL, true)}
-    ${kpiCard('Faturamento', k.fatP * fDU, k.fatR, fmtBRL, false, subDU)}
-    <div class="card cp-card">
-      <div class="cp-kpi-linha"><span>🎯 Alvo no realizado</span><strong style="color:${k.alvoR == null ? '#64748b' : ((cob.fechado || fDU < 1) ? (dentro ? 'var(--success)' : 'var(--danger)') : '#b45309')};">${alvoTexto(k.alvoR)}</strong></div>
-      <div class="cp-muted" style="font-size:11px;">plano ${alvoTexto(k.alvoP)} · teto ${state.alvoMaximoPct}%${k.alvoR == null ? ' · sem faturamento realizado' : (cob.fechado ? (dentro ? ' · dentro' : ' · estourou') : fDU < 1 ? (dentro ? ' · dentro (até hoje)' : ' · estourou (até hoje)') : ' · <strong>mês em aberto</strong>')}</div>
-    </div>
-  </div>${(() => { const F = _realFaturamento(real); if (!F) return '<p class="cp-ajuda" style="margin:-6px 0 12px;">🧾 Faturamento = produzido × preço do plano (sem NF importada para o mês). Importe a planilha do portal no ✅ Faturado × Carregado para usar o faturamento real.</p>';
-    const fora = Object.entries(F.fora).filter(([, v]) => v > 0.005).sort((a, b) => b[1] - a[1]);
-    return `<div style="margin:-6px 0 12px;font-size:12.5px;color:#14532d;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:8px 12px;">🧾 <b>Faturamento real</b>: NF ${fmtBRL(F.nfValor)} (${F.nNF} NF${F.nNF !== 1 ? 's' : ''}${F.ultNF ? ', até ' + _fmtDataCurta(F.ultNF) : ''})${F.provValor > 0.005 ? ` + <b>pedidos carregados sem NF</b> ${fmtBRL(F.provValor)} (${F.nProv} pedido${F.nProv !== 1 ? 's' : ''}, valor do pedido — provisório)` : ''}${fora.length ? ` · <span title="${esc(fora.map(([n, v]) => n + ' ' + fmtBRL(v)).join(' · '))}">fora do custeio (Felisbina/revenda e sem linha de custo): ${fmtBRL(fora.reduce((a, x) => a + x[1], 0))}</span>` : ''}</div>`; })()}`;
-
-  const buckets = Object.entries(k.buckets || {}).filter(([, c]) => c.sacosP > 0 || c.sacosR > 0 || c.tonP > 0 || c.tonR > 0);
-  const graf = `<div class="cp-grid-2" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;">
-    <div class="card"><h3 class="cp-h3">Planejado × Realizado <span class="cp-muted">— por linha de custo, em unidades</span></h3>
-      ${_realGraficoBarras(buckets.map(([bk, c]) => ({ rotulo: DESTINOS[bk], un: UNIDADE_LABEL[bk] + 's', dec: bk === 'CAULIMGRANEL' ? 2 : 0,
-        plan: (bk === 'CAULIMGRANEL' ? c.tonP : c.sacosP) * fDU, real: bk === 'CAULIMGRANEL' ? c.tonR : c.sacosR })))}</div>
-    <div class="card"><h3 class="cp-h3">Avanço acumulado do mês <span class="cp-muted">— em toneladas</span></h3>
-      ${_realGraficoAvanco(cons, escopo) || '<p class="cp-ajuda">Sem produção lançada no período.</p>'}</div>
-  </div>`;
-
-  const tabProd = `<div class="card" style="margin-top:14px;">
-    <h3 class="cp-h3">Produção por linha de custo</h3>
-    <p class="cp-ajuda">Quando um produto sai numa linha diferente da planejada, ele aparece aqui com planejado zero — não é erro de rateio, é o desvio.</p>
-    <div class="table-wrap cp-tabela-estreita"><table>
-      <thead><tr><th>Linha de custo</th><th class="cp-num">Plan. (un)</th><th class="cp-num">Real (un)</th><th class="cp-num">Plan. (toneladas)</th><th class="cp-num">Real (toneladas)</th><th class="cp-num">Atingido</th></tr></thead>
-      <tbody>${buckets.map(([bk, c]) => {
-        const up = bk === 'CAULIMGRANEL' ? c.tonP : c.sacosP, ur = bk === 'CAULIMGRANEL' ? c.tonR : c.sacosR;
-        const dec = bk === 'CAULIMGRANEL' ? 2 : 0;   // a "unidade" do granel é a tonelada
-        const at = up > 0 ? ur / up : null;
-        return `<tr><td>${DESTINOS[bk]}${up <= 0 && ur > 0 ? ' <span class="badge badge-warning" style="font-size:9px;">fora do plano</span>' : ''}</td>
-          <td class="cp-num">${fmtNum(up, dec)}</td><td class="cp-num"><strong>${fmtNum(ur, dec)}</strong></td>
-          <td class="cp-num">${fmtNum(c.tonP, 2)}</td><td class="cp-num"><strong>${fmtNum(c.tonR, 2)}</strong></td>
-          <td class="cp-num">${at == null ? '<span class="cp-muted">—</span>' : fmtPct(at, 2)}</td></tr>`;
-      }).join('') || '<tr><td colspan="6" class="cp-ajuda">Nada planejado nem produzido neste recorte.</td></tr>'}</tbody>
-    </table></div>
-  </div>`;
-
+  const nomeMes = ['', 'janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'][Number(state.mes)] || state.mes;
   const det = cons.detalhe[escopo] || { diretos: [], compart: [] };
   const cu = cons.custo[escopo] || { diretos: 0, compart: 0, total: 0 };
-  const planD = det.diretos.reduce((a, x) => a + x.plan, 0);
-  const planC = det.compart.reduce((a, x) => a + x.plan, 0);
+  const linhasDet = [...det.diretos, ...det.compart];
+  const ajust = (x) => {
+    if (x.origem === REAL_ORIGEM.SEM_FONTE) return Number(x.valor) || 0;             // sem medição: não há desvio
+    if (x.reg.item.classificacao === 'FIXO') return (Number(x.plan) || 0) * fDU;
+    return x.planFlex != null ? x.planFlex : 0;
+  };
+  const planAj = linhasDet.reduce((a, x) => a + ajust(x), 0);
+  const pill = (on, txt, fn) => `<button class="btn btn-sm ${on ? 'btn-primary' : 'btn-secondary'}" style="border-radius:999px;" onclick="${fn}">${txt}</button>`;
+  const proRata = _realProRataOn();
 
-  return cab + kpis + graf + tabProd + renderResultadoReal(r, cons, escopo, fDU) + renderCapacidadeRealizada(escopo)
-    + `<div style="margin-top:14px;">${_realExplicaAjustado([...det.diretos, ...det.compart])}</div>`
-    + _realTabelaInsumos('🧾 Insumos diretos', 'Realizado vem das baixas de insumos.html: por OP e lançamentos do dia sem OP.', det.diretos, escopo, planD, cu.diretos)
-    + _realTabelaInsumos('🔗 Insumos compartilhados', 'Cada um tem sua própria origem; onde não existe fonte no sistema, o realizado assume o planejado e a linha fica marcada.', det.compart, escopo, planC, cu.compart)
-    + (() => {
-        if (escopo !== '__TOTAL__') return '';
-        const ids = new Set((state.insumos || []).filter((x) => !x.removido).map((x) => x.id));
-        const sem = ((real || {}).custoNF || []).filter((c) => { const d = _donoNF(c); return !d || !ids.has(d); });   // (22/12) item com fonte própria (diesel = bomba) já está no custo por ela — não é "sem item"
-        if (!sem.length) return '';
-        const g = {};
-        sem.forEach((c) => { const k = c.natureza_nome || '(sem natureza)'; const q = g[k] = g[k] || { valor: 0, notas: new Set() }; q.valor += Number(c.valor) || 0; q.notas.add(c.nf_numero); });
-        return `<div class="card" style="margin-top:14px;"><h3 class="cp-h3">🧾 Notas aplicadas e saídas do almoxarifado sem item no plano</h3>
-          <p class="cp-ajuda">Notas lançadas como <strong>aplicado direto</strong> cuja natureza não alimenta nenhum item deste planejamento. <strong>Não entram no custo realizado acima</strong> — abra um item (ou crie um em Configuração da Linha → "+ Adicionar item de custo") e ligue a natureza em "🔗 Naturezas que alimentam este item".</p>
-          <div class="table-wrap cp-tabela-estreita"><table><thead><tr><th>Natureza</th><th>NFs</th><th class="cp-num">Valor</th></tr></thead>
-          <tbody>${Object.entries(g).sort((a, b) => b[1].valor - a[1].valor).map(([k, x]) => `<tr><td>${esc(k)}</td><td>${[...x.notas].map(esc).join(', ')}</td><td class="cp-num">${fmtBRL(x.valor)}</td></tr>`).join('')}</tbody></table></div></div>`;
-      })()
-    + (cons.orfaos.length && escopo === '__TOTAL__' ? `<div class="card" style="margin-top:14px;">
-        <h3 class="cp-h3">📎 Consumo lançado sem item no plano</h3>
-        <p class="cp-ajuda">Saiu do estoque por OP no mês, mas nenhum insumo deste planejamento reclamou. <strong>Não entra no custo realizado acima</strong> — ou falta cadastrar o insumo no plano, ou o nome está diferente dos dois lados.</p>
-        <div class="table-wrap cp-tabela-estreita"><table>
-          <thead><tr><th>Insumo (estoque)</th><th class="cp-num">Quantidade</th><th class="cp-num">Valor</th></tr></thead>
-          <tbody>${cons.orfaos.map((o) => `<tr><td>${esc(o.nome)}</td><td class="cp-num">${fmtNum(o.qtd, 2)} <span class="cp-muted">${esc(o.unidade || '')}</span></td><td class="cp-num">${fmtBRL(o.valor)}</td></tr>`).join('')}</tbody>
-          <tfoot><tr style="font-weight:800;"><td>Total fora do custeio</td><td></td><td class="cp-num">${fmtBRL(cons.orfaos.reduce((a, o) => a + o.valor, 0))}</td></tr></tfoot>
-        </table></div>
-      </div>` : '')
-    + _realAvisoResiduo(cons, escopo)
-    + `<div class="card" style="margin-top:14px;">
-        <div class="cp-kpi-linha cp-bloco-estreito"><span>Diretos</span><strong>${fmtBRL(cu.diretos)} <span class="cp-muted">plano ${fmtBRL(planD)}</span></strong></div>
-        <div class="cp-kpi-linha cp-bloco-estreito"><span>Compartilhados</span><strong>${fmtBRL(cu.compart)} <span class="cp-muted">plano ${fmtBRL(planC)}</span></strong></div>
-        <div class="cp-kpi-linha cp-bloco-estreito" style="border-top:2px solid var(--primary);padding-top:6px;">
-          <span><strong>CUSTO REALIZADO ${escopo === '__TOTAL__' ? 'DA FÁBRICA' : '— ' + esc(escopo)}</strong></span>
-          <strong class="cp-destaque" style="font-size:16px;">${fmtBRL(cu.total)}</strong></div>
-      </div>`;
+  // ── cabeçalho ──
+  const cab = `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+      <h3 class="cp-h3" style="margin:0;font-size:19px;">⚖️ Planejado × Realizado — ${esc(nomeMes)}/${state.ano}</h3>
+      <span class="cp-muted" style="font-size:12px;">${cob.fechado ? 'mês fechado' : `mês em aberto · ${cob.cobertos} de ${cob.uteis} dias úteis`}</span>
+      <span style="flex:1"></span>
+      ${!cob.fechado ? pill(proRata, 'Até hoje', proRata ? '' : 'toggleRealProRata()') + pill(!proRata, 'Mês cheio', proRata ? 'toggleRealProRata()' : '') : ''}
+      <button class="btn btn-secondary btn-sm" onclick="carregarRealizado(true)">${state._realCarregando ? '⏳ Buscando...' : '↻ Atualizar'}</button>
+      <button class="btn btn-secondary btn-sm" onclick="imprimirRelatorioPlanRealizado()">🖨️ PDF</button>
+      <button class="btn btn-ghost btn-sm" onclick="limparRealAjustes()" title="Ajustes manuais voltam ao automático">🧹</button>
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">${['__TOTAL__', ...cons.linhas].map((e) => { const kk = cons.kpi[e] || {};
+      return pill(e === escopo, `${e === '__TOTAL__' ? '🏭 Fábrica' : esc(e)} <span style="font-weight:500;opacity:.8;font-size:11px;">${fmtNum(kk.tonR || 0, 0)} t</span>`, `setRealEscopo('${e}')`); }).join('')}</div>`;
+  if (!real) return cab + alertBox('atencao', 'Realizado ainda não carregado — clique em <strong>↻ Atualizar</strong>.');
+  if (real.erro) return cab + alertBox('critico', `Erro ao buscar o realizado: ${esc(real.erro)}`);
+
+  // ── 5 números ──
+  const dTxt = (d, menorMelhor, fmt) => { if (Math.abs(d) < 0.005) return '<span class="cp-muted">igual</span>'; const bom = menorMelhor ? d < 0 : d > 0; return `<b style="color:${bom ? '#15803d' : '#c2410c'};">${d > 0 ? '+' : '−'}${fmt(Math.abs(d))}</b>`; };
+  const card = (rot, val, sub, cor) => `<div class="card" style="padding:12px 14px;border-top:4px solid ${cor || 'var(--primary)'};margin:0;">
+      <div style="font-size:11px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:.3px;">${rot}</div>
+      <div style="font-size:21px;font-weight:800;margin:4px 0 2px;">${val}</div><div class="cp-muted" style="font-size:12px;">${sub}</div></div>`;
+  const tonPp = (k.tonP || 0) * fDU, fatPp = (k.fatP || 0) * fDU;
+  const cTonR = k.tonR > 0 ? k.custoR / k.tonR : 0, cTonAj = k.tonR > 0 ? planAj / k.tonR : 0;
+  const teto = (Number(state.alvoMaximoPct) || 0) / 100, dentro = k.alvoR != null && k.alvoR <= teto;
+  const per = fDU < 1 ? 'até hoje' : 'do mês';
+  const kpis = `<div style="display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:12px;">
+    ${card('Produção', fmtNum(k.tonR || 0, 0) + ' t', `plano ${per} ${fmtNum(tonPp, 0)} t · ${dTxt((k.tonR || 0) - tonPp, false, (v) => fmtNum(v, 0) + ' t')}`)}
+    ${card('Custo total', fmtBRL(k.custoR || 0), `plano ajustado à produção ${fmtBRL(planAj)} · ${dTxt((k.custoR || 0) - planAj, true, fmtBRL)}`)}
+    ${card('Custo / tonelada', fmtBRL(cTonR), `plano ajustado ${fmtBRL(cTonAj)} · ${dTxt(cTonR - cTonAj, true, fmtBRL)}`)}
+    ${card('Faturamento', fmtBRL(k.fatR || 0), `plano ${per} ${fmtBRL(fatPp)} · ${k.fatFonte === 'real' ? 'NF + pedidos sem NF' : 'produzido × preço do plano'}`)}
+    ${card(`🎯 Alvo (teto ${state.alvoMaximoPct}%)`, k.alvoR == null ? '—' : fmtPct(k.alvoR, 2), `plano ${k.alvoP == null ? '—' : fmtPct(k.alvoP, 2)} · <b style="color:${dentro ? '#15803d' : '#c2410c'};">${k.alvoR == null ? 'sem faturamento' : dentro ? 'dentro' : 'acima do teto'}</b>`, k.alvoR == null ? '#94a3b8' : dentro ? '#16a34a' : '#dc2626')}
+  </div>`;
+
+  // ── por produto ──
+  const D = _realResultadoDados(r, cons, escopo, fDU);
+  const th = (t, n) => `<th style="${n ? 'text-align:right;' : ''}font-size:11px;text-transform:uppercase;color:#64748b;padding:8px 10px;border-bottom:1.5px solid #e2e8f0;background:#f8fafc;">${t}</th>`;
+  const td = (h, n, st) => `<td style="padding:8px 10px;border-bottom:1px solid #eef2f6;${n ? 'text-align:right;white-space:nowrap;' : ''}${st || ''}">${h}</td>`;
+  const cardH = (t, sub) => `<div style="background:var(--primary);color:#fff;padding:10px 14px;display:flex;gap:8px;align-items:center;"><b style="color:#C9FF64;font-size:14px;">${t}</b><span style="font-size:12px;color:#cbd5e1;">${sub || ''}</span></div>`;
+  const prodRows = D.bks.map((bk) => {
+    const P = D.plan[bk] || { var: 0, fix: 0, un: 0 }, R = D.real.porBucket[bk] || { var: 0, fix: 0, un: 0 }, FB = D.fatB[bk];
+    const dec = bk === 'CAULIMGRANEL' ? 2 : 0, un = UNIDADE_LABEL[bk];
+    const pUn = P.un * fDU, pct = pUn > 0 ? R.un / pUn : null;
+    const cuP = P.un > 0 ? (P.var + P.fix) / P.un : null, cuR = R.un > 0 ? (R.var + R.fix) / R.un : null;
+    const preco = Number(r.precoVenda[bk]) || 0, precoR = FB && FB.q > 0 ? FB.valor / FB.q : null;
+    const mg = precoR != null && cuR != null && precoR > 0 ? (precoR - cuR) / precoR : null;
+    const cor = pct == null ? '#94a3b8' : pct >= 0.95 ? '#16a34a' : pct >= 0.7 ? '#f59e0b' : '#dc2626';
+    return `<tr style="cursor:pointer;" onclick="state._capNav=[{tipo:'bucket',a:'${_capEsc(escopo)}',b:'${bk}'}];render();" title="Composição do custo, item a item">
+      ${td(`<b>${DESTINOS[bk]}</b>`)}${td(`${fmtNum(R.un, dec)} <span class="cp-muted">${un === 'tonelada' ? 't' : un + 's'}</span>`, 1)}
+      ${td(pct == null ? '<span class="cp-muted">fora do plano</span>' : `${fmtPct(pct, 0)}<div style="height:5px;background:#eef2f6;border-radius:9px;margin-top:3px;"><i style="display:block;height:100%;width:${Math.min(100, pct * 100)}%;background:${cor};border-radius:9px;"></i></div>`, 1)}
+      ${td(cuP == null ? '—' : fmtBRL(cuP), 1)}${td(cuR == null ? '—' : `<b>${fmtBRL(cuR)}</b>`, 1)}
+      ${td(precoR == null ? `<span class="cp-muted">${fmtBRL(preco)} (plano)</span>` : `${fmtBRL(precoR)}${Math.abs(precoR - preco) > 0.005 ? `<div class="cp-muted" style="font-size:11px;">plano ${fmtBRL(preco)}</div>` : ''}`, 1)}
+      ${td(mg == null ? '—' : `<b style="color:${mg < 0 ? '#dc2626' : '#15803d'};">${fmtPct(mg, 0)}</b>`, 1)}</tr>`;
+  }).join('');
+  const blocoProd = `<div class="card" style="padding:0;overflow:hidden;margin:0 0 12px;">${cardH('📊 Por produto', 'custo realizado ÷ produzido · preço médio da NF')}
+    <table style="width:100%;border-collapse:collapse;font-size:13px;"><thead><tr>${th('Produto')}${th('Produzido', 1)}${th('% do plano', 1)}${th('Custo/un plano', 1)}${th('Custo/un real', 1)}${th('Preço', 1)}${th('Margem real', 1)}</tr></thead>
+    <tbody>${prodRows || `<tr>${td('<span class="cp-muted">Nada planejado nem produzido neste recorte.</span>')}</tr>`}</tbody></table>
+    <div style="text-align:center;padding:8px;font-size:12px;color:#2563eb;font-weight:700;">clique no produto → composição do custo, item a item</div></div>`;
+
+  // ── maiores desvios (base: plano ajustado) ──
+  const chip = (x) => { const t = x.origem === REAL_ORIGEM.SEM_FONTE ? ['sem fonte', '#f1f5f9', '#64748b'] : x.origem === REAL_ORIGEM.MANUAL ? ['manual', '#ede9fe', '#6d28d9']
+      : ({ fifo: ['FIFO', '#e0f2fe', '#075985'], nf: ['notas', '#e0f2fe', '#075985'], desgaste: ['desgaste', '#e0f2fe', '#075985'], diesel: ['abastecimento', '#e0f2fe', '#075985'], tonelagem: ['por tonelada', '#e0f2fe', '#075985'], consumo: ['baixas', '#e0f2fe', '#075985'], direto: ['baixas por OP', '#e0f2fe', '#075985'] })[x.reg.tipoLanc] || ['automático', '#e0f2fe', '#075985'];
+    return `<span style="font-size:10.5px;font-weight:800;border-radius:6px;padding:2px 7px;margin-left:6px;background:${t[1]};color:${t[2]};">${t[0]}</span>`; };
+  const desv = linhasDet.map((x) => ({ x, aj: ajust(x), d: (Number(x.valor) || 0) - ajust(x) })).filter((o) => Math.abs(o.d) >= 1).sort((a, b) => Math.abs(b.d) - Math.abs(a.d));
+  const linDesv = (o) => `<tr class="cp-real-click" style="cursor:pointer;" onclick="state._capNav=[{tipo:'insumo',a:'${_capEsc(escopo)}',b:'${o.x.reg.item.id}'}];render();" title="De onde vem cada número">
+      ${td(esc(_nomeInsumoLimpo(o.x.reg.item.insumo)) + chip(o.x) + (o.x.reg.item._orfao ? '<span style="font-size:10.5px;font-weight:800;border-radius:6px;padding:2px 7px;margin-left:6px;background:#fef3c7;color:#92400e;">fora do plano</span>' : ''))}
+      ${td(fmtBRL(o.aj), 1)}${td(fmtBRL(o.x.valor), 1)}${td(`<b style="color:${o.d > 0 ? '#c2410c' : '#15803d'};">${o.d > 0 ? '+' : '−'}${fmtBRL(Math.abs(o.d))}</b>`, 1)}</tr>`;
+  const blocoDesv = `<div class="card" style="padding:0;overflow:hidden;margin:0 0 12px;">${cardH('🔎 Onde o custo ficou diferente', `plano ajustado à produção × realizado · ${Math.min(8, desv.length)} maiores`)}
+    <table style="width:100%;border-collapse:collapse;font-size:13px;"><thead><tr>${th('Item')}${th('Plano ajustado', 1)}${th('Realizado', 1)}${th('Diferença', 1)}</tr></thead>
+    <tbody>${desv.slice(0, 8).map(linDesv).join('') || `<tr>${td('<span class="cp-muted">Nenhum desvio.</span>')}</tr>`}</tbody>
+    <tfoot><tr style="font-weight:800;background:#f8fafc;">${td('Total do custo')}${td(fmtBRL(planAj), 1)}${td(fmtBRL(cu.total), 1)}${td(`${cu.total - planAj > 0 ? '+' : '−'}${fmtBRL(Math.abs(cu.total - planAj))}`, 1)}</tr></tfoot></table>
+    <div style="text-align:center;padding:8px;font-size:12px;color:#64748b;">todos os ${linhasDet.length} itens estão em “Insumos diretos” e “Insumos compartilhados”, embaixo</div></div>`;
+
+  // ── pendências: o que impede o número de ficar certo ──
+  const pend = [];
+  const sims = _secoesSimuladas(); if (sims.length) pend.push(`🧪 <b>Simulação ligada</b> em ${sims.length} turno(s) (${esc(sims.join(', '))}) — os números estão com ela. <a href="javascript:void 0" onclick="impZerarTudo()">voltar ao planejado</a>`);
+  try { const grav = (state._totaisGravados || {}); if (grav.total) { const atual = r.plano.totais.GERAL, dif = atual - Number(grav.total); if (Math.abs(dif) / Number(grav.total) > 0.005) pend.push(`📌 <b>O plano recalcula ${fmtPct(Math.abs(dif) / Number(grav.total), 1)} diferente do gravado</b> (folha/cadastro mudaram) — salve o planejamento de novo.`); } } catch (e) {}
+  if (cons.prodReal.semMapa.length) pend.push(`🏷️ <b>Produzido sem linha de custo</b>: ${cons.prodReal.semMapa.map(esc).join(', ')} — mapeie na aba Capacidade.`);
+  const semCusto = det.diretos.filter((x) => (x.reg.lancs || []).some((c) => c._cuPlano));
+  if (semCusto.length) pend.push(`💲 <b>Baixa sem custo</b> (usou o preço do plano): ${semCusto.map((x) => esc(_nomeInsumoLimpo(x.reg.item.insumo))).join(', ')} — lance a NF de entrada com valor (Solicitações → 🧾 Entrada por NF).`);
+  const zerados = linhasDet.filter((x) => x.origem === REAL_ORIGEM.AUTO && Math.abs(Number(x.valor) || 0) < 0.01 && ajust(x) > 1000);
+  if (zerados.length) pend.push(`0️⃣ <b>Sem lançamento no mês</b>: ${zerados.map((x) => `${esc(_nomeInsumoLimpo(x.reg.item.insumo))} (plano ${fmtBRL(ajust(x))})`).join(', ')} — confira se não houve mesmo.`);
+  const baixo = det.diretos.filter((x) => x.origem === REAL_ORIGEM.AUTO && ajust(x) > 5000 && (Number(x.valor) || 0) > 0.01 && (Number(x.valor) || 0) < ajust(x) * 0.05);
+  if (baixo.length) pend.push(`⚠️ <b>Realizado muito abaixo do plano</b> (unidade ou preço?): ${baixo.map((x) => `${esc(_nomeInsumoLimpo(x.reg.item.insumo))} ${fmtBRL(x.valor)} × ${fmtBRL(ajust(x))}`).join(', ')}.`);
+  const semF = det.compart.filter((x) => x.origem === REAL_ORIGEM.SEM_FONTE && (Number(x.valor) || 0) > 0.01);
+  if (semF.length) pend.push(`📄 <b>Sem fonte no sistema</b> (entra o plano${fDU < 1 ? ' proporcional' : ''}): ${semF.map((x) => esc(_nomeInsumoLimpo(x.reg.item.insumo))).join(', ')} — lançando a nota como aplicado direto com a natureza do item, vira real.`);
+  if (escopo === '__TOTAL__') {
+    const ids = new Set((state.insumos || []).filter((x) => !x.removido).map((x) => x.id));
+    /* stretch/lenha já entram pelas baixas do estoque (somar a nota dobraria); Topdry é da Felisbina, fora deste custo */
+    const pelaBaixa = (nome) => Object.values(REAL_FONTE_COMPART).some((cfg) => cfg.fonte === 'consumo' && cfg.insumo && cfg.insumo.test(String(nome || '').replace(/streech/i, 'stretch')));
+    const sem = (real.custoNF || []).filter((c) => { const d = _donoNF(c); return (!d || !ids.has(d)) && !pelaBaixa(c.nome) && !_ehTopdry(c.nome); });
+    if (sem.length) { const g = {}; sem.forEach((c) => { const kk = c.natureza_nome || '(sem natureza)'; g[kk] = (g[kk] || 0) + (Number(c.valor) || 0); });
+      pend.push(`🧾 <b>Notas aplicadas sem item no plano</b> (fora do custo): ${Object.entries(g).sort((a, b) => b[1] - a[1]).map(([n, v]) => `${esc(n)} ${fmtBRL(v)}`).join(' · ')} — ligue a natureza a um item em Configuração da Linha.`); }
+    if (cons.orfaos.length) pend.push(`📎 <b>Consumo sem item no plano</b> (fora do custo): ${cons.orfaos.map((o) => `${esc(o.nome)} ${fmtBRL(o.valor)}`).join(' · ')}.`);
+    const res = _realAvisoResiduo(cons, escopo); if (res) pend.push(`ℹ️ ${res}`);
+  }
+  const F = _realFaturamento(real);
+  if (!F) pend.push('🧾 <b>Sem NF importada para o mês</b> — o faturamento é produzido × preço do plano. Importe a planilha do portal no ✅ Faturado × Carregado.');
+  else if (F.provValor > 0.005) pend.push(`⏳ <b>${F.nProv} pedido(s) carregado(s) sem NF</b> entram pelo valor do pedido (${fmtBRL(F.provValor)}, provisório) — viram NF ao importar a planilha nova do portal${F.ultNF ? ` (a atual vai até ${_fmtDataCurta(F.ultNF)})` : ''}.`);
+  const blocoPend = `<div class="card" style="padding:0;overflow:hidden;margin:0 0 12px;">${cardH(pend.length ? '⚠️ Para o número ficar certo' : '✅ Tudo lançado', pend.length ? pend.length + ' pendência(s)' : '')}
+    ${pend.length ? `<ol style="margin:0;padding:10px 14px 12px 30px;font-size:12.5px;line-height:1.45;">${pend.map((p) => `<li style="margin:6px 0;">${p}</li>`).join('')}</ol>` : '<p class="cp-ajuda" style="padding:10px 14px;">Nenhuma pendência encontrada.</p>'}</div>`;
+  const blocoAv = `<div class="card" style="padding:0;overflow:hidden;margin:0 0 12px;">${cardH('📈 Avanço do mês', 'toneladas acumuladas')}<div style="padding:10px 14px;">${_realGraficoAvanco(cons, escopo) || '<p class="cp-ajuda">Sem produção lançada no período.</p>'}</div></div>`;
+
+  // ── seções completas (fechadas) ──
+  const sec = (id, tit, html) => `<details class="card" style="margin:0 0 10px;padding:0;" ${(state._realAbertos || {})[id] ? 'open' : ''} ontoggle="(state._realAbertos=state._realAbertos||{})['${id}']=this.open">
+      <summary style="cursor:pointer;padding:12px 16px;font-weight:800;list-style:none;">${tit} <span class="cp-muted" style="font-weight:500;font-size:12px;">(clique para abrir)</span></summary><div style="padding:0 14px 14px;">${html}</div></details>`;
+  const planD = det.diretos.reduce((a, x) => a + x.plan, 0), planC = det.compart.reduce((a, x) => a + x.plan, 0);
+  const completo = sec('res', '💵 Resultado e precificação por produto — cards completos', renderResultadoReal(r, cons, escopo, fDU))
+    + sec('cap', '⏱️ Capacidade — horas por linha e turno', renderCapacidadeRealizada(escopo))
+    + sec('dir', `🧾 Insumos diretos — ${fmtBRL(cu.diretos)}`, _realExplicaAjustado(linhasDet) + _realTabelaInsumos('🧾 Insumos diretos', 'Realizado vem das baixas de insumos.html: por OP e lançamentos do dia sem OP.', det.diretos, escopo, planD, cu.diretos))
+    + sec('comp', `🔗 Insumos compartilhados — ${fmtBRL(cu.compart)}`, _realTabelaInsumos('🔗 Insumos compartilhados', 'Cada um tem sua própria origem; onde não existe fonte no sistema, o realizado assume o planejado e a linha fica marcada.', det.compart, escopo, planC, cu.compart));
+
+  return cab + kpis + `<div style="display:grid;grid-template-columns:1.35fr 1fr;gap:12px;align-items:start;"><div>${blocoProd}${blocoDesv}</div><div>${blocoPend}${blocoAv}</div></div>` + completo;
 }
 
 
@@ -4802,30 +4826,35 @@ function renderPlanRealizado(r) {
    não tem linha nesse plano (grupo de rateio sem alocação, por exemplo). Não dá
    pra escolher uma linha por conta própria — mas sumir com o dinheiro é pior:
    mostra quanto é e de quê. */
-function _realAvisoResiduo(cons, escopo) {
-  if (escopo !== '__TOTAL__') return '';
+function _realResiduo(cons) {
   let soma = 0;
   cons.linhas.forEach((e) => { soma += cons.custo[e].total; });
   const resto = cons.custo['__TOTAL__'].total - soma;
-  if (Math.abs(resto) < 0.01) return '';
-  const culpados = [];
+  if (Math.abs(resto) < 0.01) return null;
+  const foraPlano = {}, semRateio = [];
   ['diretos', 'compart'].forEach((tipo) => {
     cons.detalhe['__TOTAL__'][tipo].forEach((t) => {
-      let s = 0;
-      cons.linhas.forEach((e) => {
-        const x = cons.detalhe[e][tipo].find((y) => y.reg.item.id === t.reg.item.id);
-        if (x) s += x.valor;
-      });
-      const d = t.valor - s;
-      if (Math.abs(d) > 0.01) culpados.push({ nome: _nomeInsumoLimpo(t.reg.item.insumo), valor: d });
+      let sl = 0;
+      cons.linhas.forEach((e) => { const x = cons.detalhe[e][tipo].find((y) => y.reg.item.id === t.reg.item.id); if (x) sl += x.valor; });
+      const d = t.valor - sl; if (Math.abs(d) <= 0.01) return;
+      const pl = t.reg.porLinha || t.reg.realPorLinha || {};
+      const extra = Object.entries(pl).filter(([ln, o]) => !cons.linhas.includes(ln) && Math.abs(o.valor || 0) > 0.01);
+      const nome = _nomeInsumoLimpo(t.reg.item.insumo);
+      let usado = 0;
+      extra.forEach(([ln, o]) => { (foraPlano[ln] = foraPlano[ln] || []).push({ nome, valor: o.valor }); usado += o.valor; });
+      if (Math.abs(d - usado) > 0.01) semRateio.push({ nome, valor: d - usado });
     });
   });
-  culpados.sort((a, b) => Math.abs(b.valor) - Math.abs(a.valor));
-  return alertBox('aviso', `<strong>${fmtBRL(resto)} do custo realizado não tem linha neste plano.</strong>
-    O total da fábrica está certo, mas abrindo linha a linha esse valor não aparece em nenhuma:
-    o rateio do plano não distribui esses itens entre as linhas.
-    <div style="margin-top:6px;">${culpados.slice(0, 6).map((x) => `${esc(x.nome)} <strong>${fmtBRL(x.valor)}</strong>`).join(' · ')}${culpados.length > 6 ? ` · e mais ${culpados.length - 6}` : ''}</div>
-    <div class="cp-muted" style="margin-top:4px;">Para fechar, dê a esses itens um grupo de rateio com linhas na aba Config.</div>`);
+  return { resto, foraPlano, semRateio };
+}
+/* (28/12) O que o total da fábrica tem e as linhas não: custo lançado em linha sem produção neste plano (ex.: Linha 2 em
+   reforma) ou item sem rateio por linha. Está no total e nos produtos (pela tonelagem) — só não aparece numa linha. */
+function _realAvisoResiduo(cons, escopo) {
+  if (escopo !== '__TOTAL__') return '';
+  const R = _realResiduo(cons); if (!R) return '';
+  const partes = Object.entries(R.foraPlano).map(([ln, arr]) => `<b>${esc(ln)}</b> (sem produção neste plano): ${arr.map((x) => `${esc(x.nome)} ${fmtBRL(x.valor)}`).join(' · ')}`);
+  if (R.semRateio.length) partes.push(`<b>sem rateio por linha</b>: ${R.semRateio.map((x) => `${esc(x.nome)} ${fmtBRL(x.valor)}`).join(' · ')}`);
+  return `${fmtBRL(R.resto)} do custo não aparece em nenhuma linha — ${partes.join(' ; ')}. Já está no total da fábrica e no custo dos produtos (rateado pela tonelagem).`;
 }
 
 /* <<<<< FIM ABA PLANEJADO x REALIZADO */
