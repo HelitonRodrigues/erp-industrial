@@ -1009,7 +1009,7 @@ function criarEstadoInicial() {
     lenha: { precoM3: 130 }, // preço do m³ — a quantidade (m³ por turno) é configurada em cada seção/turno
     filtroManga: { precoUnitario: 200, vidaUtilMeses: 18 }, // preço e vida útil — a quantidade é configurada por linha (bloco)
     arrendamento: { grupos: [] }, // custo geral: grupos de rateio {id, nome, valor, blocoIds[]} — cada grupo divide seu valor entre as linhas escolhidas
-    stretch: { gramasPorPallet: 360, precoPorGrama: 0.03 }, // consumo de plástico stretch por pallet produzido
+    stretch: { gramasPorPallet: 360, precoPorGrama: 0.03, kgPorRolo: 13 }, // consumo de plástico stretch por pallet produzido · (28/12) baixa é em ROLO: kg por rolo converte p/ comparar e custear
     itensMultiplos: { epi: [], adm_geral: [], limpeza: [] }, // cadastro simples (nome, quantidade, precoUnitario) — EPI, Administrativo, ADM Limpeza
     desgaste: JSON.parse(JSON.stringify(DESGASTE_PESOS_PADRAO)), // peso novo/descarte de cada item de desgaste (massa útil)
     energia: { grupos: [] }, // custo geral: grupos de rateio {id, nome, valor, blocoIds[]}
@@ -3292,6 +3292,16 @@ async function carregarRealizado(forcar) {
       /* (09/12) expedido no mês (carregamento.html) — base "Expedido" do resultado */
       const ex = await selectTodos(_supabase.from('carregamentos').select('id,data,ordem_numero,itens').gte('data', per.ini).lte('data', per.fim));
       r.expedicao = ex && !ex.error ? (ex.data || []) : [];
+      /* (28/12) Granel sai pela DSM (portaria-dsm), não pelo carregamento: soma as NFs dos caminhões no expedido */
+      try {
+        const per0 = new Date(per.ini + 'T03:00:00Z'), per1 = new Date(new Date(per.fim + 'T03:00:00Z').getTime() + 86400000);
+        const dsm = await selectTodos(_supabase.from('dsm_caminhoes').select('id,nf_numero,nf_quantidade,saida_em,cancelado_em').gte('saida_em', per0.toISOString()).lt('saida_em', per1.toISOString()));
+        const lnGranel = ((state.blocos || []).find((b) => /longa/i.test(b.linhaNome || '')) || {}).linhaNome || 'Longa Vida';
+        ((dsm && !dsm.error ? dsm.data : []) || []).filter((d) => !d.cancelado_em && Number(d.nf_quantidade) > 0).forEach((d) => {
+          r.expedicao.push({ id: 'dsm:' + d.id, ordem_numero: 'DSM ' + (d.nf_numero || ''), data: String(d.saida_em).slice(0, 10),
+            itens: [{ produto: 'Caulim Granel - Cinza', sacos: Number(d.nf_quantidade) * 1000, linha: lnGranel }] });
+        });
+      } catch (e) { console.warn('[realizado] DSM', e); }
     } catch (e) { r.entradasNF = r.entradasNF || []; r.fechLenha = r.fechLenha || []; r.entradasDiesel = []; }
     r.ops = prod.data || [];
     const _insNome = {}; (insu.data || []).forEach((i) => { _insNome[i.id] = i.nome; });
@@ -3601,8 +3611,22 @@ function _realCompartDoItem(item, real, rPlan, prodReal) {
   }
 
   if (cfg.fonte === 'consumo') {                         // lenha, stretch
-    const linhas = (real.consumo || []).filter((c) => cfg.insumo.test(c.nome));
+    let linhas = (real.consumo || []).filter((c) => cfg.insumo.test(c.nome));
     if (!linhas.length) return zeroMedido('nenhuma baixa deste insumo no mês');
+    /* (28/12) Stretch: o estoque baixa em ROLO e a nota de entrada (GGA) vem em kg — o R$ do insumo é por kg.
+       Rolo × kg por rolo = kg; × R$/kg = valor. A quantidade volta em GRAMA para comparar com o plano. */
+    if (item.especial === 'stretch' && linhas.some((c) => !/^(g|kg|grama|quilo)/i.test(String(c.unidade || '')))) {
+      const kgR = Number((state.stretch || {}).kgPorRolo) || 13;
+      const rolos = linhas.reduce((a, c) => a + c.qtd, 0);
+      const porLinha = {}; let q = 0, v = 0;
+      linhas.forEach((c) => { const ln = c.linha || '(sem linha)'; const g = c.qtd * kgR * 1000, vv = c.qtd * kgR * c.custoUnit;
+        porLinha[ln] = porLinha[ln] || { qtd: 0, valor: 0 }; porLinha[ln].qtd += g; porLinha[ln].valor += vv; q += g; v += vv; });
+      const rsKg = rolos > 0 ? v / (rolos * kgR) : 0;
+      const obsPorLinha = {};
+      Object.entries(porLinha).forEach(([ln, o]) => { obsPorLinha[ln] = `${fmtNum(o.qtd / 1000 / kgR, 1)} rolo(s) × ${fmtNum(kgR, 1)} kg = ${fmtNum(o.qtd / 1000, 1)} kg × ${fmtBRL(rsKg)}/kg`; });
+      return { porLinha, total: { qtd: q, valor: v }, origem: REAL_ORIGEM.AUTO, tipoLanc: 'consumo', lancs: linhas, unidade: 'g', obsPorLinha,
+               obs: `${fmtNum(rolos, 0)} rolo(s) baixados × ${fmtNum(kgR, 1)} kg por rolo = ${fmtNum(rolos * kgR, 1)} kg × ${fmtBRL(rsKg)}/kg (preço da nota de entrada)` };
+    }
     const porLinha = {}; let q = 0, v = 0;
     linhas.forEach((c) => {
       const ln = c.linha || '(sem linha)';
@@ -3806,9 +3830,13 @@ function _realConsolidar(r) {
        (inventário/fechamento do dia), não produção — fica fora do custo. */
     if (!c.op && fam !== 'outro') return { c, donos: [], ignorado: true, bucket: bk, familia: fam };
     const bksAlvo = bk ? null : _bksSemProduto(c);
-    let donos = diretosPlan.filter((x) => _familia(x.item.insumo) === fam
+    /* (28/12) MP de qualquer cor vai para o item de MP do produto: o Granel e o Big Bag Cinza baixam MP (Cinza)
+       e o item que cobre esses produtos é o "MP (CAULIM) — rateado 25kg/Big Bag/Granel" (antes ficava órfão). */
+    const _famOk = (f) => f === fam || (f.startsWith('mp_') && fam.startsWith('mp_') && !!bk);
+    let donos = diretosPlan.filter((x) => _famOk(_familia(x.item.insumo))
       && (bk ? _bucketsDoItemPlano(x.item).includes(bk)
              : (!bksAlvo.length || !_bucketsDoItemPlano(x.item).length || _bucketsDoItemPlano(x.item).some((b) => bksAlvo.includes(b)))));
+    if (donos.some((x) => _familia(x.item.insumo) === fam)) donos = donos.filter((x) => _familia(x.item.insumo) === fam);
 
     /* Embalagem tem medição própria pra perda: a OP diz quantos sacos se
        perderam, então não é rateio nenhum — cada saco vai pro item certo. */
@@ -7145,6 +7173,7 @@ function renderModalInsumo(r) {
       : it.id === 'stretch'
       ? campoFolhaHtml('Gramas de stretch por pallet', 'gramasPorPallet', state.stretch.gramasPorPallet, `setStretchConfig('gramasPorPallet', this.value)`)
         + campoFolhaHtml('Preço por grama (R$)', 'precoPorGrama', state.stretch.precoPorGrama, `setStretchConfig('precoPorGrama', this.value)`)
+        + campoFolhaHtml('Kg por rolo (baixa do estoque é em rolo)', 'kgPorRolo', (state.stretch.kgPorRolo != null ? state.stretch.kgPorRolo : 13), `setStretchConfig('kgPorRolo', this.value)`)
       : it.id === 'energia'
       ? renderGruposRateio('energia', 'Energia')
       : (it.id === 'epi' || it.id === 'adm_geral')
