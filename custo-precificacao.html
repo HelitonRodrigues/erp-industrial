@@ -3302,6 +3302,21 @@ async function carregarRealizado(forcar) {
             itens: [{ produto: 'Caulim Granel - Cinza', sacos: Number(d.nf_quantidade) * 1000, linha: lnGranel }] });
         });
       } catch (e) { console.warn('[realizado] DSM', e); }
+      /* (28/12) FATURAMENTO REAL: NF do Protheus (planilha do portal importada no Faturado × Carregado → fat_nf_itens);
+         o que carregou e ainda não tem NF entra com o valor do pedido da Programação de Cargas (provisório). */
+      try {
+        const per1 = new Date(new Date(per.fim + 'T03:00:00Z').getTime() + 86400000).toISOString();
+        const [fnf, fdp, prg, fped] = await Promise.all([
+          selectTodos(_supabase.from('fat_nf_itens').select('id,nf,pedido,ped_base,emissao,produto,tes,qtde,vl_bruto,cliente').eq('ativo', true).gte('emissao', per.ini).lte('emissao', per.fim)),
+          selectTodos(_supabase.from('fat_depara').select('produto_protheus,produto_erp,conv'), { desempate: 'produto_protheus' }),
+          selectTodos(_supabase.from('programacao_cargas').select('id,pedido,carregado_em,itens,detalhes,cancelado').eq('carregado', true).gte('carregado_em', per.ini + 'T03:00:00Z').lt('carregado_em', per1)),
+          selectTodos(_supabase.from('fat_nf_itens').select('id,ped_base,emissao').eq('ativo', true).gte('emissao', per.ini)),
+        ]);
+        r.fatNF = fnf && !fnf.error ? (fnf.data || []) : null;
+        r.fatDepara = fdp && !fdp.error ? (fdp.data || []) : [];
+        r.progCarr = prg && !prg.error ? (prg.data || []).filter((p) => !p.cancelado) : [];
+        r.fatPedComNF = new Set(((fped && !fped.error ? fped.data : []) || []).map((x) => x.ped_base));
+      } catch (e) { console.warn('[realizado] faturamento', e); r.fatNF = null; }
     } catch (e) { r.entradasNF = r.entradasNF || []; r.fechLenha = r.fechLenha || []; r.entradasDiesel = []; }
     r.ops = prod.data || [];
     const _insNome = {}; (insu.data || []).forEach((i) => { _insNome[i.id] = i.nome; });
@@ -4074,10 +4089,14 @@ function _realConsolidar(r) {
       buckets[bk].sacosP += c.sacos; buckets[bk].tonP += c.ton;
       tonP += c.ton; fatP += (bk === 'CAULIMGRANEL' ? c.ton : c.sacos) * (r.precoVenda[bk] || 0);
     }));
+    /* (28/12) faturamento realizado = NF + pedido carregado sem NF (não mais produzido × preço do plano) */
+    const FE = _fatDoEscopo(_realFaturamento(real), prodReal, e);
+    let fatFonte = 'plano';
+    if (FE) { fatR = Object.values(FE).reduce((a, o) => a + o.valor, 0); fatFonte = 'real'; }
     const cR = custo[e].total;
     const cP = e === '__TOTAL__' ? r.plano.totais.GERAL : _totaisDaLinhaFisica(r, (state.blocos || []).find((b) => (b.linhaNome || '(sem nome)') === e) || { id: '', secoes: [] }, state).total;
     kpi[e] = {
-      tonR, tonP, fatR, fatP, buckets,
+      tonR, tonP, fatR, fatP, buckets, fatFonte, fatBk: FE,
       custoR: cR, custoP: cP,
       custoTonR: tonR > 0 ? cR / tonR : 0, custoTonP: tonP > 0 ? cP / tonP : 0,
       alvoR: fatR > 0 ? cR / fatR : null, alvoP: fatP > 0 ? cP / fatP : null,
@@ -4332,7 +4351,7 @@ function _realTabelaInsumos(titulo, ajuda, lista, escopo, totalPlan, totalReal) 
        (a mesma regra do programado).
    Base do resultado: PRODUZIDO (o que saiu da linha) ou EXPEDIDO (o que carregou no mês,
    carregamento.html) × preço de venda do plano. O custo por unidade é sempre o da produção. */
-function setRealBase(b) { state._realBase = b === 'expedido' ? 'expedido' : 'produzido'; render(); }
+function setRealBase(b) { state._realBase = ['expedido', 'produzido'].includes(b) ? b : 'faturado'; render(); }
 function _bucketExpedido(nome) {
   if (!nome) return null;
   const mp = (state.mapaProduto || {})[nome];
@@ -4340,6 +4359,66 @@ function _bucketExpedido(nome) {
   const alvo = _normalizarNomeFolha(nome).replace(/\s+/g, '');
   const achou = Object.keys(state.mapaProduto || {}).find((k) => _normalizarNomeFolha(k).replace(/\s+/g, '') === alvo);
   return achou ? (state.mapaProduto[achou].destino || null) : (destinoPadrao(nome) || null);
+}
+/* (28/12) Faturamento REAL por linha de custo (bucket): NF do Protheus + pedidos carregados ainda sem NF (valor do
+   pedido no Salescode, provisório). Bonificação, doação, amostra e transferência (TES 504/509/511/512) não são receita. */
+const FAT_TES_FORA = new Set([504, 509, 511, 512]);
+function _fatQtdErp(conv, q) { q = Number(q) || 0; if (conv === 't_bag1250') return q / 1.25; if (conv === 't_sc25') return q <= 60 ? q * 40 : q; if (conv === 't_sc20') return q <= 60 ? q * 50 : q; return q; }
+function _fatNumBR(t) { const x = String(t || '').trim(); if (/^[\d.]+,\d+$/.test(x)) return Number(x.replace(/\./g, '').replace(',', '.')); const n = Number(x); return isFinite(n) ? n : null; }
+function _fatItensPedido(p) {
+  const B = (p.detalhes && p.detalhes._bruto) || [];
+  const i = B.indexOf('Itens do pedido'); if (i < 0) return [];
+  let k = B.indexOf('Subtotal', i); if (k < 0) return [];
+  const out = []; k++;
+  while (k + 6 < B.length && B[k] !== 'Total') {
+    const prod = B[k + 1], bon = String(B[k + 2] || '').toUpperCase(), q = _fatNumBR(B[k + 4]), v = _fatNumBR(B[k + 6]);
+    if (prod && q != null && v != null) out.push({ produto: prod, bonif: bon === 'SIM', qtd: q, valor: v });
+    k += 7;
+  }
+  return out;
+}
+function _realFaturamento(real) {
+  if (!real || !real.fatNF) return null;
+  if (real._fatCache) return real._fatCache;
+  const dp = {}; (real.fatDepara || []).forEach((d) => { dp[_normalizarNomeFolha(d.produto_protheus)] = d; });
+  const deParaDe = (nome) => dp[_normalizarNomeFolha(nome)] || null;
+  const bucketDe = (nomeErp) => _realBucketDoNome(nomeErp) || _bucketExpedido(nomeErp);
+  const B = {}, fora = {}; let nfV = 0, provV = 0, ultNF = '';
+  const nfs = new Set(), peds = new Set();
+  const soma = (bk, q, v, tipo) => { const o = B[bk] = B[bk] || { q: 0, valor: 0, nf: 0, prov: 0, qNF: 0, qProv: 0 }; o.q += q; o.valor += v; if (tipo === 'nf') { o.nf += v; o.qNF += q; } else { o.prov += v; o.qProv += q; } };
+  real.fatNF.forEach((l) => {
+    if (FAT_TES_FORA.has(Number(l.tes))) return;
+    const d = deParaDe(l.produto), nome = d ? d.produto_erp : l.produto, bk = d ? bucketDe(nome) : null, v = Number(l.vl_bruto) || 0;
+    if (String(l.emissao || '') > ultNF) ultNF = String(l.emissao || '');
+    if (!bk) { fora[nome] = (fora[nome] || 0) + v; return; }
+    soma(bk, _fatQtdErp(d.conv, l.qtde), v, 'nf'); nfV += v; nfs.add(l.nf);
+  });
+  (real.progCarr || []).forEach((p) => {
+    if ((real.fatPedComNF || new Set()).has(String(p.pedido || '').toUpperCase())) return;   // já tem NF: vale a NF
+    let usou = false;
+    _fatItensPedido(p).forEach((it) => {
+      if (it.bonif || !(it.valor > 0)) return;
+      const d = deParaDe(it.produto), nome = d ? d.produto_erp : it.produto, bk = bucketDe(nome);
+      if (!bk) { fora[nome] = (fora[nome] || 0) + it.valor; return; }
+      soma(bk, _fatQtdErp(d ? d.conv : 'un', it.qtd), it.valor, 'prov'); provV += it.valor; usou = true;
+    });
+    if (usou) peds.add(p.pedido);
+  });
+  real._fatCache = { porBucket: B, fora, nfValor: nfV, provValor: provV, total: nfV + provV, nNF: nfs.size, nProv: peds.size, ultNF };
+  return real._fatCache;
+}
+/* parte do faturamento de cada bucket que é da linha física (pela produção do mês) */
+function _fatDoEscopo(F, prodReal, escopo) {
+  if (!F) return null;
+  if (escopo === '__TOTAL__') return F.porBucket;
+  const out = {};
+  Object.entries(F.porBucket).forEach(([bk, o]) => {
+    let tot = 0, meu = 0;
+    Object.entries(prodReal.porLinha || {}).forEach(([ln, bs]) => { const q = (bs[bk] || {}).sacos || 0; tot += q; if (ln === escopo) meu += q; });
+    const sh = tot > 0 ? meu / tot : 0;
+    if (sh > 0) out[bk] = { q: o.q * sh, valor: o.valor * sh, nf: o.nf * sh, prov: o.prov * sh, qNF: o.qNF * sh, qProv: o.qProv * sh };
+  });
+  return out;
 }
 // expedido no mês por (linha física × produto), em unidades de venda
 function _realExpedido(real) {
@@ -4456,12 +4535,15 @@ function _realResultadoDados(r, cons, escopo, fDU) {
   const expB = {};
   Object.entries(exp.porLinha).forEach(([ln, bs]) => { if (linhas && !linhas.includes(ln)) return; Object.entries(bs).forEach(([bk, o]) => { const e = expB[bk] = expB[bk] || { un: 0, ton: 0, cargas: new Set() }; e.un += o.un; e.ton += o.ton; o.cargas.forEach((c) => e.cargas.add(c)); }); });
   const bks = BUCKETS_CUSTO.filter((bk) => (plan[bk] && (plan[bk].un > 0 || plan[bk].ton > 0)) || (real.porBucket[bk] && real.porBucket[bk].ton > 0) || (expB[bk] && expB[bk].un > 0));
-  return { real, plan, expB, bks, fDU, semMapaExp: exp.semMapa };
+  const F = _realFaturamento(state._real);
+  const fatB = _fatDoEscopo(F, _realProducao(state._real), escopo) || {};
+  bks.push(...BUCKETS_CUSTO.filter((bk) => !bks.includes(bk) && fatB[bk] && fatB[bk].valor > 0));
+  return { real, plan, expB, bks, fDU, semMapaExp: exp.semMapa, F, fatB };
 }
 function renderResultadoReal(r, cons, escopo, fDU) {
   if (!state._real || state._real.erro) return '';
-  const base = state._realBase === 'expedido' ? 'expedido' : 'produzido';
   const D = _realResultadoDados(r, cons, escopo, fDU);
+  const base = D.F ? (['expedido', 'produzido'].includes(state._realBase) ? state._realBase : 'faturado') : (state._realBase === 'expedido' ? 'expedido' : 'produzido');
   if (!D.bks.length) return '';
   const nomeEsc = escopo === '__TOTAL__' ? 'fábrica' : escopo;
   const desv = (p, rv, menorMelhor) => { const d = rv - p; if (Math.abs(d) < 0.005) return '<span class="cp-muted">—</span>'; const bom = menorMelhor ? d < 0 : d > 0; return `<span style="color:${bom ? 'var(--success)' : 'var(--danger)'};font-weight:700;">${d > 0 ? '+' : ''}${fmtBRL(d)}</span>`; };
@@ -4476,11 +4558,13 @@ function renderResultadoReal(r, cons, escopo, fDU) {
     const cuP = P.un > 0 ? (P.var + P.fix) / P.un : 0, cuR = R.un > 0 ? rTot / R.un : null;
     const cvP = P.un > 0 ? P.var / P.un : 0, cvR = R.un > 0 ? R.var / R.un : null;
     const preco = Number(r.precoVenda[bk]) || 0;
-    const qBase = base === 'expedido' ? E.un : R.un;
-    const fat = qBase * preco, resUn = cuR == null ? null : preco - cuR, resMes = resUn == null ? null : resUn * qBase;
+    /* (28/12) preço REAL = faturamento da NF (+ pedido sem NF) ÷ quantidade faturada; sem faturamento, o do plano */
+    const FB = D.fatB[bk] || null, qFat = FB ? FB.q : 0, precoR = FB && FB.q > 0 ? FB.valor / FB.q : preco;
+    const qBase = base === 'faturado' ? qFat : base === 'expedido' ? E.un : R.un;
+    const fat = base === 'faturado' ? (FB ? FB.valor : 0) : qBase * precoR, resUn = cuR == null ? null : precoR - cuR, resMes = resUn == null ? null : (base === 'faturado' ? fat - cuR * qBase : resUn * qBase);
     const resUnP = preco - cuP, resMesP = resUnP * pUn;
     totFat += fat; totCusto += cuR == null ? 0 : cuR * qBase; totRes += resMes || 0; totFatP += pUn * preco; totResP += resMesP;
-    const mcR = cvR == null ? null : preco - cvR, mcP = preco - cvP;
+    const mcR = cvR == null ? null : precoR - cvR, mcP = preco - cvP;
     const peR = mcR > 0 ? (R.fix / mcR) : Infinity, peP = mcP > 0 ? (pFix / mcP) : Infinity;
     const tabR = cuR == null ? Infinity : (Number(state.margemAlvo[bk]) >= 1 ? Infinity : cuR / (1 - (Number(state.margemAlvo[bk]) || 0)));
     const clique = `onclick="state._capNav=[{tipo:'bucket',a:'${_capEsc(escopo)}',b:'${bk}'}];render();" style="cursor:pointer;" title="Clique para ver a composição do custo (plano × realizado, item a item)"`;
@@ -4510,19 +4594,19 @@ function renderResultadoReal(r, cons, escopo, fDU) {
       <div style="display:flex;justify-content:space-between;font-size:9.5px;color:#64748b;margin-top:3px;"><span>prejuízo</span><span>piso real ${fmtBRL(cuR)}</span><span>negociação</span><span>tabela ${isFinite(tabR) ? fmtBRL(tabR) : '—'}</span></div>
       <div style="font-size:9.5px;color:#64748b;">┆ tracejado = piso do plano (${fmtBRL(cuP)})</div></div>`;
     cardsPrec.push(`<div class="card cp-card" ${clique}>
-      <div class="cp-card-header"><strong>${DESTINOS[bk]}</strong><span class="cp-muted" style="font-size:10px;">${fmtNum(R.un, dec)} produzido(s) · ${fmtNum(E.un, dec)} expedido(s)</span></div>
+      <div class="cp-card-header"><strong>${DESTINOS[bk]}</strong><span class="cp-muted" style="font-size:10px;">${fmtNum(R.un, dec)} produzido(s) · ${fmtNum(E.un, dec)} expedido(s)${D.F ? ' · ' + fmtNum(qFat, dec) + ' faturado(s)' : ''}</span></div>
       <table class="cp-tab-real"><thead><tr><th>por ${un}</th><th class="cp-num">Plano</th><th class="cp-num">Realizado</th><th class="cp-num">Desvio</th></tr></thead><tbody>
         ${tr('Custo variável', cvP, cvR, fmtBRL, true)}
         ${tr('Custo cheio (piso)', cuP, cuR, fmtBRL, true, true)}
-        ${tr('Preço de venda', preco, preco, fmtBRL, false)}
+        ${tr(D.F ? 'Preço de venda (médio da NF)' : 'Preço de venda', preco, precoR, fmtBRL, false)}
         ${tr('Margem de contribuição', mcP, mcR, fmtBRL, false)}
         ${tr('Resultado', resUnP, resUn, fmtBRL, false, true)}
       </tbody></table>
       ${barra}
-      <div class="cp-kpi-linha" style="margin-top:8px;"><span>Faturamento <span class="cp-muted">(${base}: ${fmtNum(qBase, dec)} × ${fmtBRL(preco)})</span></span><strong>${fmtBRL(fat)}</strong></div>
+      <div class="cp-kpi-linha" style="margin-top:8px;"><span>Faturamento <span class="cp-muted">(${base === 'faturado' ? (FB ? `NF ${fmtBRL(FB.nf)}${FB.prov > 0.005 ? ` + pedido sem NF ${fmtBRL(FB.prov)}` : ''}` : 'nada faturado') : `${base}: ${fmtNum(qBase, dec)} × ${fmtBRL(precoR)}`})</span></span><strong>${fmtBRL(fat)}</strong></div>
       <div class="cp-kpi-linha"><span><strong>Resultado no mês</strong> <span class="cp-muted">plano ${fmtBRL(resMesP)}</span></span><strong style="color:${(resMes || 0) < 0 ? 'var(--danger)' : '#15803d'};">${resMes == null ? '—' : fmtBRL(resMes)}</strong></div>
       <div class="cp-kpi-linha"><span>Ponto de equilíbrio <span class="cp-muted">plano ${isFinite(peP) ? fmtNum(peP, 0) : '—'}</span></span><strong>${R.un <= 0 ? '— <span class="cp-muted" style="font-weight:500;">(sem produção)</span>' : isFinite(peR) ? fmtNum(peR, dec) + ' ' + un + 's' : '— (margem negativa)'}</strong></div>
-      ${cuR != null && mcR < 0 ? alertBox('critico', `No realizado o preço ficou abaixo do <strong>custo variável</strong> (${fmtBRL(cvR)}): cada ${un} vendido aumenta o prejuízo.`) : cuR != null && preco < cuR ? alertBox('critico', `Cobre o variável, mas <strong>não o custo cheio realizado</strong> de ${fmtBRL(cuR)} — perde ${fmtBRL(cuR - preco)} por ${un}.`) : ''}
+      ${cuR != null && mcR < 0 ? alertBox('critico', `No realizado o preço ficou abaixo do <strong>custo variável</strong> (${fmtBRL(cvR)}): cada ${un} vendido aumenta o prejuízo.`) : cuR != null && precoR < cuR ? alertBox('critico', `Cobre o variável, mas <strong>não o custo cheio realizado</strong> de ${fmtBRL(cuR)} — perde ${fmtBRL(cuR - preco)} por ${un}.`) : ''}
       ${R.un <= 0 && E.un > 0 ? alertBox('info', 'Expedido sem produção no recorte: o custo por unidade sai da produção do mês — sem produção, não há custo realizado para comparar.') : ''}
     </div>`);
   });
@@ -4531,8 +4615,8 @@ function renderResultadoReal(r, cons, escopo, fDU) {
   return `<div class="card" style="margin-top:14px;">
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
       <div><h3 class="cp-h3" style="margin:0;">📊 Resultado por linha de custo e 💵 Precificação <span class="cp-muted">— ${esc(nomeEsc)}, plano × realizado</span></h3>
-        <p class="cp-ajuda" style="margin:2px 0 0;">Mesmo formato da aba <strong>🧾 Custo Programado</strong>. Custo por unidade = custo realizado ÷ o que foi <strong>produzido</strong>. O resultado do mês usa a base escolhida × preço de venda do plano. Clique num card para abrir a composição.</p></div>
-      <div class="cp-field-row" style="gap:6px;"><span class="cp-muted" style="font-size:11px;">Base do resultado:</span>${btn('produzido', '🏭 Produzido')}${btn('expedido', '🚚 Expedido')}</div>
+        <p class="cp-ajuda" style="margin:2px 0 0;">Mesmo formato da aba <strong>🧾 Custo Programado</strong>. Custo por unidade = custo realizado ÷ o que foi <strong>produzido</strong>. O resultado do mês usa o faturamento real (NF) na base 🧾 Faturado; nas outras, a quantidade × preço médio real. Clique num card para abrir a composição.</p></div>
+      <div class="cp-field-row" style="gap:6px;"><span class="cp-muted" style="font-size:11px;">Base do resultado:</span>${D.F ? btn('faturado', '🧾 Faturado') : ''}${btn('produzido', '🏭 Produzido')}${btn('expedido', '🚚 Expedido')}</div>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0;">
       ${_capKpi(`Faturamento (${base})`, fmtBRL(totFat), `plano ${fmtBRL(totFatP)}`)}
@@ -4541,7 +4625,8 @@ function renderResultadoReal(r, cons, escopo, fDU) {
       ${_capKpi('Margem', totFat > 0 ? fmtPct(totRes / totFat, 2) : '—', `plano ${totFatP > 0 ? fmtPct(totResP / totFatP, 2) : '—'}`)}
     </div>
     ${base === 'expedido' && D.semMapaExp.length ? alertBox('atencao', `Expedido sem linha de custo mapeada: ${D.semMapaExp.map(esc).join(', ')} — fica fora do faturamento expedido.`) : ''}
-    ${base === 'expedido' ? '<p class="cp-ajuda">Expedido = pallets carregados no mês (carregamento.html). Granel não passa pelo carregamento de pallets e não entra aqui.</p>' : ''}
+    ${base === 'expedido' ? '<p class="cp-ajuda">Expedido = pallets carregados no mês (carregamento.html) + caminhões da DSM (granel).</p>' : ''}
+    ${base === 'faturado' ? `<p class="cp-ajuda">Faturado = NF do Protheus (planilha do portal importada no ✅ Faturado × Carregado${D.F.ultNF ? ', até ' + _fmtDataCurta(D.F.ultNF) : ''}) + pedidos carregados ainda sem NF, pelo valor do pedido (provisório). Resultado = faturamento − custo cheio realizado × quantidade faturada. Bonificação, doação, amostra e transferência não são receita.</p>` : ''}
     <h4 class="cp-h4" style="margin:10px 0 6px;">📊 Resultado por linha de custo</h4>
     <div class="cp-grid-real">${cardsRes.join('')}</div>
     <h4 class="cp-h4" style="margin:14px 0 6px;">💵 Precificação</h4>
@@ -4642,7 +4727,9 @@ function renderPlanRealizado(r) {
       <div class="cp-kpi-linha"><span>🎯 Alvo no realizado</span><strong style="color:${k.alvoR == null ? '#64748b' : ((cob.fechado || fDU < 1) ? (dentro ? 'var(--success)' : 'var(--danger)') : '#b45309')};">${alvoTexto(k.alvoR)}</strong></div>
       <div class="cp-muted" style="font-size:11px;">plano ${alvoTexto(k.alvoP)} · teto ${state.alvoMaximoPct}%${k.alvoR == null ? ' · sem faturamento realizado' : (cob.fechado ? (dentro ? ' · dentro' : ' · estourou') : fDU < 1 ? (dentro ? ' · dentro (até hoje)' : ' · estourou (até hoje)') : ' · <strong>mês em aberto</strong>')}</div>
     </div>
-  </div>`;
+  </div>${(() => { const F = _realFaturamento(real); if (!F) return '<p class="cp-ajuda" style="margin:-6px 0 12px;">🧾 Faturamento = produzido × preço do plano (sem NF importada para o mês). Importe a planilha do portal no ✅ Faturado × Carregado para usar o faturamento real.</p>';
+    const fora = Object.entries(F.fora).filter(([, v]) => v > 0.005).sort((a, b) => b[1] - a[1]);
+    return `<div style="margin:-6px 0 12px;font-size:12.5px;color:#14532d;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:8px 12px;">🧾 <b>Faturamento real</b>: NF ${fmtBRL(F.nfValor)} (${F.nNF} NF${F.nNF !== 1 ? 's' : ''}${F.ultNF ? ', até ' + _fmtDataCurta(F.ultNF) : ''})${F.provValor > 0.005 ? ` + <b>pedidos carregados sem NF</b> ${fmtBRL(F.provValor)} (${F.nProv} pedido${F.nProv !== 1 ? 's' : ''}, valor do pedido — provisório)` : ''}${fora.length ? ` · <span title="${esc(fora.map(([n, v]) => n + ' ' + fmtBRL(v)).join(' · '))}">fora do custeio (Felisbina/revenda e sem linha de custo): ${fmtBRL(fora.reduce((a, x) => a + x[1], 0))}</span>` : ''}</div>`; })()}`;
 
   const buckets = Object.entries(k.buckets || {}).filter(([, c]) => c.sacosP > 0 || c.sacosR > 0 || c.tonP > 0 || c.tonR > 0);
   const graf = `<div class="cp-grid-2" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;">
