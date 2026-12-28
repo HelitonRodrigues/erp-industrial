@@ -1625,6 +1625,13 @@ function _fracaoBaseEscopo(s, itemId, blocoId) {
   return (a.porBlocoBase[blocoId] || 0) / a.valorBase;
 }
 
+/* (28/12) preço do insumo DIRETO por unidade, igual ao motor do plano: as MP (Cinza 10/20 kg e Caulim) usam
+   preço base + frete da MP (aba Configuração), não o campo do item — sem isso o plano POR LINHA ficava sem a MP
+   (R$ 136 mil a menos em dezembro: total da fábrica ≠ soma das linhas). */
+function _precoUnitDireto(it) {
+  if (it && (it.id === 'mpcinza20' || it.id === 'mpcinza10' || it.id === 'mpcaulim')) return (Number((state.mpCinza || {}).precoBase) || 0) + (Number((state.mpCinza || {}).frete) || 0);
+  return Number(it && it.precoUnitarioEditado) || 0;
+}
 // ---- MAT. MOINHO / DESGASTE ----
 // Preço por peça (global, vem do insumo).
 function _precoMatMoinho(s, itemId) {
@@ -2820,7 +2827,7 @@ function renderConfigLinha(r) {
   const metasDaLinha = _metasDaLinha(r, bloco.id);
   const diretos = r.plano.resultadosItens.filter((x) => x.item.tipoRateio === 'direto' && !x.item.removido && (x.item.formulaQtd === 'manual' ? bucketsRelevantes.includes(x.item.produtoBase) : bucketsRelevantes.some((b) => x.calc.linhas[b] > 0)));
   // total dos diretos: soma exatamente o mesmo "Valor Total" que cada linha exibe
-  const _valorDiretoDaLinha = (it) => calcularQuantidadeDireto(it, metasDaLinha.metas, metasDaLinha.tonelagem) * (Number(it.precoUnitarioEditado) || 0);
+  const _valorDiretoDaLinha = (it) => calcularQuantidadeDireto(it, metasDaLinha.metas, metasDaLinha.tonelagem) * _precoUnitDireto(it);
   const totalDiretosLinha = diretos.reduce((acc, x) => acc + _valorDiretoDaLinha(x.item), 0);
   const tonLinhaDiretos = info ? info.tonTotal : 0;
 
@@ -3913,7 +3920,7 @@ function _realConsolidar(r) {
           : (d.somaPlan > 0 ? Math.abs(x.calc.valorTotal) / d.somaPlan : 1 / d.donos.length));
       if (fatia <= 0) return;
       const _cuPlano = !(d.c.custoUnit > 0);
-      casados.push({ ...d.c, custoUnit: _cuPlano ? (Number(x.item.precoUnitarioEditado != null ? x.item.precoUnitarioEditado : x.item.precoUnitario) || 0) : d.c.custoUnit, _cuPlano,   // direto: preço do item (mesmo em ton)
+      casados.push({ ...d.c, custoUnit: _cuPlano ? (_precoUnitDireto(x.item) || Number(x.item.precoUnitario) || 0) : d.c.custoUnit, _cuPlano,   // direto: preço do item (mesmo em ton)
                      qtd: d.c.qtd * fatia, _rateado: d.donos.length > 1 && !d.porMedicao,
                      _medido: !!d.porMedicao, _fatia: fatia, _brutoQtd: d.c.qtd });
     });
@@ -4014,7 +4021,7 @@ function _realConsolidar(r) {
     const m = _metasDaLinha(r, b.id);
     diretosPlan.forEach((x) => {
       planPorLinhaItem[nome][x.item.id] = bucketsRel.length
-        ? calcularQuantidadeDireto(x.item, m.metas, m.tonelagem) * (Number(x.item.precoUnitarioEditado) || 0) : 0;
+        ? calcularQuantidadeDireto(x.item, m.metas, m.tonelagem) * _precoUnitDireto(x.item) : 0;
     });
   });
 
@@ -4681,6 +4688,13 @@ function _capTelaBucket(nav) {
     <tfoot><tr style="font-weight:800;"><td colspan="2">Total</td><td class="cp-num">${fmtBRL(tp)}</td><td class="cp-num">${fmtBRL(trr)}</td><td class="cp-num">${fmtBRL(trr - tp)}</td><td class="cp-num">${R.un > 0 ? fmtBRL(trr / R.un) : '—'}</td></tr></tfoot></table></div>`;
 }
 
+/* (28/12) plano ajustado à produção — a base única do realizado (variável pelo que saiu, fixo pela fração do mês,
+   sem fonte = o próprio valor). Usado na aba e no Resumo. */
+function _realPlanoAjustado(cons, escopo, fDU) {
+  const det = cons.detalhe[escopo] || { diretos: [], compart: [] };
+  return [...det.diretos, ...det.compart].reduce((a, x) => a + (x.origem === REAL_ORIGEM.SEM_FONTE ? (Number(x.valor) || 0)
+    : x.reg.item.classificacao === 'FIXO' ? (Number(x.plan) || 0) * fDU : (x.planFlex != null ? x.planFlex : 0)), 0);
+}
 function renderPlanRealizado(r) {
   if (!state.blocos.length) {
     return `<div class="card"><div class="empty-state"><div class="empty-icon">⚖️</div><h3>Nenhuma linha configurada</h3><p>O planejado desta aba vem da <strong>Configuração da Linha</strong> — configure a Capacidade primeiro.</p></div></div>`;
@@ -6716,7 +6730,7 @@ function _totaisDaLinhaFisica(r, bloco, s) {
   const bucketsRel = info ? BUCKETS_CUSTO.filter((b) => info.tonPorBucket[b] > 1e-9) : [];
   const m = _metasDaLinha(r, bloco.id);
   const diretos = _diretosDaLinha(r, bucketsRel)
-    .reduce((a, x) => a + calcularQuantidadeDireto(x.item, m.metas, m.tonelagem) * (Number(x.item.precoUnitarioEditado) || 0), 0);
+    .reduce((a, x) => a + calcularQuantidadeDireto(x.item, m.metas, m.tonelagem) * _precoUnitDireto(x.item), 0);
   const listaCompart = _compartVisiveisDaLinha(r, bucketsRel, s);
   const compart = listaCompart.reduce((a, x) => a + (_valorCompartilhadoDaLinha(x.item, x.calc, bloco, info, r.plano.tonelagem, r, s) || 0), 0);
   const folha = listaCompart.filter((x) => x.item.id === 'folha_mod')
@@ -6732,7 +6746,10 @@ function _metasDaLinha(r, blocoId) {
     const mp = garantirMapaProduto(d.produtoNome);
     if (mp.destino && metas[mp.destino] !== undefined) metas[mp.destino] += d.qtd;
   });
-  const tonelagem = { tonCAULIMGRANEL: metas.CAULIMGRANEL || 0 };
+  /* (28/12) MP é calculada pela TONELADA do bucket (pesos do plano, mudança de 22/12) — a linha precisa da sua
+     tonelagem por bucket, senão a MP da linha dava zero e a soma das linhas não fechava com a fábrica. */
+  const tb = ((r.tonPorBloco || {})[blocoId] || {}).tonPorBucket || {};
+  const tonelagem = { tonL20: Number(tb.L20) || 0, tonCONC: Number(tb.CONC) || 0, tonCAULIM25: Number(tb.CAULIM25) || 0, tonCAULIMBB: Number(tb.CAULIMBB) || 0, tonCAULIMGRANEL: metas.CAULIMGRANEL || 0 };
   return { metas, tonelagem };
 }
 // Fatia de um insumo COMPARTILHADO que cabe a UMA linha física.
@@ -6818,7 +6835,7 @@ function linhaInsumoDireto(it, calc, totalGeral, readOnly, metas, tonelagem, den
   // Manual (perda/cliente) fica com o valor cheio que a pessoa digitou (não escala).
   // Sem metas (chamada read-only do modal geral), usa a quantidade já calculada da fábrica.
   const qtdExibida = (metas && tonelagem) ? calcularQuantidadeDireto(it, metas, tonelagem) : calc.novaQtd;
-  const valorExibido = (metas && tonelagem) ? qtdExibida * (Number(it.precoUnitarioEditado) || 0) : calc.valorTotal;
+  const valorExibido = (metas && tonelagem) ? qtdExibida * _precoUnitDireto(it) : calc.valorTotal;
   const linhaLabel = it.produtoBase === 'CAULIM_TOTAL' ? 'Caulim (rateado 25kg/BB/Granel)' : NOMES_PRODUTO[it.produtoBase];
   const baseDenom = (denomPct != null && denomPct > 0) ? denomPct : totalGeral;
   const pct = baseDenom > 0 ? valorExibido / baseDenom : 0;
@@ -9808,7 +9825,7 @@ function _printConfigLinha(r, blocoArg) {
     && (x.item.personalizado || x.item.especial || _SEMPRE_PDF.includes(x.item.id) || _escopoAtivo(state, x.item.id) || bucketsRelevantes.some((b) => x.calc.linhas[b] > 0.01)));
   const metasLinhaPdf = _metasDaLinha(r, bloco.id);
   const qtdDiretoLinha = (it) => calcularQuantidadeDireto(it, metasLinhaPdf.metas, metasLinhaPdf.tonelagem);
-  const valorDiretoLinha = (it) => qtdDiretoLinha(it) * (Number(it.precoUnitarioEditado) || 0);
+  const valorDiretoLinha = (it) => qtdDiretoLinha(it) * _precoUnitDireto(it);
   const valorCompartLinha = (x) => _valorCompartilhadoDaLinha(x.item, x.calc, bloco, info, r.plano.tonelagem, r, state);
   const totalDiretos = diretos.reduce((a, x) => a + valorDiretoLinha(x.item), 0);
   const totalCompart = compartilhados.reduce((a, x) => a + valorCompartLinha(x), 0);
@@ -10118,11 +10135,13 @@ function _resConferencia(r, cons) {
   if ((r.custoPorLinhaFisica || []).length && Math.abs(somaLinhasPlano - r.plano.totais.GERAL) > TOL) p.push(`As linhas físicas somam ${fmtBRL(somaLinhasPlano)} no planejado e o total é ${fmtBRL(r.plano.totais.GERAL)}.`);
   if (cons) {
     let sr = 0; cons.linhas.forEach((e) => { sr += cons.custo[e].total; });
-    if (Math.abs(sr - cons.custo['__TOTAL__'].total) > TOL) p.push(`No realizado, as linhas somam ${fmtBRL(sr)} e o total é ${fmtBRL(cons.custo['__TOTAL__'].total)} — ${fmtBRL(cons.custo['__TOTAL__'].total - sr)} sem linha neste plano.`);
+    /* (28/12) diferença linhas × total do realizado é custo de linha sem produção no plano (ex.: reforma) ou item sem
+       rateio por linha — já está no total e nos produtos; vira explicação, não "divergência". */
     const t = cons.custo['__TOTAL__'];
     if (Math.abs((t.diretos + t.compart) - t.total) > TOL) p.push('No realizado, diretos + compartilhados não fecham com o total.');
   }
   if (p.length) return alertBox('aviso', `<strong>A conferência encontrou divergência:</strong><div style="margin-top:5px;">${p.map((x) => esc(x)).join('<br>')}</div>`);
+  if (cons) { const rr = _realAvisoResiduo(cons, '__TOTAL__'); if (rr) return alertBox('info', 'ℹ️ ' + rr); }
   return alertBox('sucesso', `<strong>Conferência OK.</strong> Famílias, insumos, linhas físicas e o realizado fecham com os totais (tolerância de ${fmtBRL(TOL)}).`);
 }
 
@@ -10180,19 +10199,21 @@ function renderResumoMes() {
     famTotal++; if (custo / fat <= teto) famDentro++;
   });
 
-  const desvioCusto = cons ? cons.custo['__TOTAL__'].total - r.plano.totais.GERAL : null;
+  const _fDU = (state._real && _realProRataOn() && !cob.fechado && cob.uteis > 0) ? cob.fracao : 1;
+  const planAjRes = cons ? _realPlanoAjustado(cons, '__TOTAL__', _fDU) : null;
+  const desvioCusto = cons ? cons.custo['__TOTAL__'].total - planAjRes : null;   // (28/12) contra o plano ajustado à produção
 
   const kpis = `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
     ${_resKpi('planejado (un)', fmtNum(unPlan, 0), null)}
     ${_resKpi('realizado (un)', cons ? fmtNum(unReal, 0) : '…', null, 'var(--primary)')}
     ${_resKpi('atendimento do plano', atend == null ? '—' : fmtPct(atend, 2), cob.fechado ? null : `${cob.cobertos} de ${cob.uteis} dias úteis`, atend == null ? null : (atend >= 1 ? 'var(--success)' : (cob.fechado ? 'var(--danger)' : '#64748b')))}
-    ${_resKpi('custo planejado', fmtBRL(r.plano.totais.GERAL), null)}
+    ${_resKpi('custo planejado', fmtBRL(r.plano.totais.GERAL), planAjRes != null ? 'ajustado à produção: ' + fmtBRL(planAjRes) : null)}
     ${_resKpi('custo realizado', cons ? fmtBRL(cons.custo['__TOTAL__'].total) : '—', cob.fechado ? null : 'mês em aberto', 'var(--primary)')}
     ${/* com o mês aberto, gastar menos que o plano do mês inteiro não é economia:
           é produção que ainda não aconteceu. Fica neutro e avisado. */ ''}
     ${_resKpi('desvio de custo', desvioCusto == null ? '—' : (desvioCusto > 0 ? '+' : '') + fmtBRL(desvioCusto),
-        cob.fechado ? null : 'não é economia: mês em aberto',
-        desvioCusto == null || !cob.fechado ? '#64748b' : (desvioCusto <= 0 ? 'var(--success)' : 'var(--danger)'))}
+        'contra o plano ajustado à produção',
+        desvioCusto == null ? '#64748b' : (desvioCusto <= 0 ? 'var(--success)' : 'var(--danger)'))}
     ${_resKpi('produzido fora da linha planejada (un)', fmtNum(foraDeLinha, 0), null, foraDeLinha ? 'var(--warning)' : null)}
     ${_resKpi('planejado e não produzido (un)', fmtNum(naoProduzido, 0), null, naoProduzido ? 'var(--danger)' : null)}
     ${_resKpi(`famílias dentro do alvo de ${fmtPct(teto, 2)}`, `${famDentro}<span class="cp-muted" style="font-size:13px;font-weight:600;"> / ${famTotal}</span>`, null)}
