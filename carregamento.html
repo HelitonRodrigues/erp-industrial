@@ -3064,7 +3064,7 @@ function iniciarCarregamento(opt){
         if(opt.manterCarregados){
           (_avulsos[l.key]=_avulsos[l.key]||[]).push({id:'av'+(++_keySeq),
             sacos:emTon?0:(Number(it.sacos)||0), ton:emTon?(Number(it.ton)||Number(it.sacos)||0):0,
-            unidade:emTon?'t':'sc', motivo:it.motivo_avulso||'avulso',obs:it.extra_obs||'',
+            unidade:emTon?'t':'sc', motivo:it.motivo_avulso||'avulso',obs:it.extra_obs||'',_db:true,
             pallets:Number(it.pallets_sem_qr)||0,soltos:Number(it.soltos_sem_qr)||0,lote:it.motivo_avulso===ROT_ANTIGO?(it.lote||''):''});
         }
         // carga sem ordem: o que foi carregado vira o "pedido" da linha
@@ -3373,7 +3373,7 @@ ${granel?`<div class="scan-box">
     <div style="margin-top:12px;">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
         <div style="font-size:11px;font-weight:800;color:var(--primary);">${granel?`PESAGENS LANÇADAS (${avulsosDe(l.key).length})`:`SEM PALLET — GRANEL / AVULSOS (${avulsosDe(l.key).length})`}</div>
-        ${granel?'':`<span style="display:flex;gap:6px;flex-wrap:wrap;">${_semQr?`<button class="ic-btn" style="background:#fef3c7;border-color:#f59e0b;color:#92400e;font-weight:800;" onclick="abrirSemQr('${l.key}')" title="Pallet/bag com rótulo antigo, sem QR para bipar">🏷️ Sem QR (rótulo antigo)</button>`:''}<button class="ic-btn" onclick="abrirAvulso('${l.key}')" title="Lançar quantidade sem bipar pallet: granel, sacos avulsos, contingência">➕ Quantidade sem pallet</button></span>`}
+        ${granel?'':`<span style="display:flex;gap:6px;flex-wrap:wrap;">${_semQr?`<button class="ic-btn" style="background:#fef3c7;border-color:#f59e0b;color:#92400e;font-weight:800;" onclick="abrirSemQr('${l.key}')" title="Pallet/bag com rótulo antigo, sem QR para bipar">🏷️ Sem QR (rótulo antigo)</button>`:''}${_travaQr()?`<button class="ic-btn" onclick="abrirAvulso('${l.key}')" title="Sacos avulsos: saem de pallet com QR do estoque (automático). Pallet inteiro: bipe.">➕ Sacos avulsos</button>`:`<button class="ic-btn" onclick="abrirAvulso('${l.key}')" title="Lançar quantidade sem bipar pallet: granel, sacos avulsos, contingência">➕ Quantidade sem pallet</button>`}</span>`}
       </div>
       ${avulsosDe(l.key).map(a=>`<div class="pal-chip" style="border-left:3px solid #b45309;">
         <span style="flex:1;min-width:0;"><b style="color:var(--primary);">${esc(l.produto||'—')}</b>
@@ -3464,7 +3464,7 @@ function abrirAvulso(key){
       <div class="form-group"><label class="form-label">Quantidade (sacos/unidades)</label>
         <input type="number" min="1" id="av-qtd" class="form-input" autofocus></div>
       <div class="form-group"><label class="form-label">Motivo</label>
-        <select id="av-motivo" class="form-input">${Object.entries(MOTIVOS_AVULSO).map(([k,v])=>`<option value="${k}" ${r.pal===0&&k==='granel'?'selected':''}>${v}</option>`).join('')}</select></div>
+        <select id="av-motivo" class="form-input">${Object.entries(_travaQr()&&!l.granel&&!l.felis?{[AV_QR]:'Sacos avulsos (saem de pallet com QR)'}:MOTIVOS_AVULSO).map(([k,v])=>`<option value="${k}" ${r.pal===0&&k==='granel'?'selected':''}>${v}</option>`).join('')}</select></div>
     </div>
     <div class="form-group" style="margin-top:9px;"><label class="form-label">Observação (opcional)</label>
       <input id="av-obs" class="form-input" placeholder="ex.: caminhão de granel, balança 38.540 kg"></div>
@@ -3491,6 +3491,11 @@ function salvarAvulso(key){
         fora desta carga. Se o físico existe e o sistema não sabe, gere o rótulo no Aferidor ou use o motivo "Pallet sem rótulo".</div>`;
       beep('err');return;
     }
+  }
+  if(_travaQr()&&!l.granel&&!l.felis){
+    if(motivo!==AV_QR){ travaQrMsg([]); return; }
+    const pp=palDaLinha(l), ja=avulsosDe(key).filter(a=>a.motivo===AV_QR&&!a._db).reduce((t,a)=>t+(Number(a.sacos)||0),0);
+    if(pp&&ja+q>=pp){ document.getElementById('av-alerta').innerHTML=`<div class="aviso" style="background:#ffe4e6;border-color:#fecdd3;color:#be123c;">⛔ ${n0(ja+q)} sc é 1 pallet ou mais (pallet de ${n0(pp)}). Pallet inteiro tem que ser <strong>bipado</strong> — avulso é só o que sobra.</div>`; beep('err'); return; }
   }
   (_avulsos[key]=_avulsos[key]||[]).push({id:'av'+(++_keySeq),sacos:q,motivo,obs});
   closeModal('modal-extra');
@@ -4087,6 +4092,7 @@ async function salvarCarregamento(){
   /* Conferência: saco compara saco, granel compara tonelada. Passar do pedido
      NÃO é incompleto — a balança do caminhão quase nunca fecha no pedido, e o
      excesso fica registrado na carga em vez de virar impedimento. */
+  if(_travaQr()) completarSoltosQr();
   const incompletas=_linhasCarr.filter(l=>l.granel
     ? (l.tonNeed>0 && avulsosTon(l.key) < l.tonNeed-0.0005)
     : (l.sacksNeed>0 && allocSacks(l.key) < l.sacksNeed));
@@ -4101,6 +4107,7 @@ async function salvarCarregamento(){
       if(_patio) patioFlash('err','⛔','PASSOU DA ORDEM',m+'<br>Tire o que passou — sai só o que está na ordem.',{botao:'ENTENDI'});
       else toast('⛔ Carga maior que a ordem — sai só o que está na ordem. '+m.replace(/<br>/g,' · '),'danger');
       beep('block'); return; } }
+  if(_travaQr()) doacaoAutomatica();
   const semDoador=conferenciaDoacoes();
   if(semDoador.length&&!_patio){
     confirmar('Sacos a mais sem pallet de origem',
@@ -4150,7 +4157,11 @@ async function gravarCarregamento(opts){
   opts=opts||{};
   if(!opts.silencioso) ajustarAOrdem();
   if(!opts.silencioso&&excedentesSaco().length){ toast('⛔ Carga maior que a ordem — corrija antes de salvar.','danger'); return; }
-  if(!opts.silencioso&&!opts._assinado&&linhasIncompletas().some(faltaRigida)){ toast('Carga incompleta: bipe ou declare os pallets sem QR antes de salvar.','danger'); if(_patio) patioSemQrPerguntar(); return; }
+  if(!opts.silencioso&&_travaQr()){ completarSoltosQr(); doacaoAutomatica(); }
+  if(!opts.silencioso&&!opts._assinado&&linhasIncompletas().some(faltaRigida)){ if(_travaQr()){ travaQrMsg(linhasIncompletas().filter(faltaRigida)); return; } toast('Carga incompleta: bipe ou declare os pallets sem QR antes de salvar.','danger'); if(_patio) patioSemQrPerguntar(); return; }
+  /* (29/12) trava de QR: nenhum item da fábrica sem pallet bipado (sem QR / sacos avulsos / contingência) */
+  if(_travaQr()){ const ruins=_linhasCarr.filter(l=>avulsosDe(l.key).some(a=>avulsoProibido(l,a)));
+    if(ruins.length){ toast(`⛔ Sem QR não sai: ${ruins.map(l=>esc(l.produto)).join(', ')} tem quantidade sem pallet bipado. Tire esse lançamento e bipe os pallets (sem etiqueta → imprima o rótulo).`,'danger'); try{beep('err');}catch(e){} return; } }
   try{await garantirLotesRotulo(Object.values(_alloc).flat());}catch(e){console.warn('[carregamento] lote do rótulo:',e);}
   const btn=document.getElementById('btn-salvar-carr');btn.disabled=true;btn.textContent='Salvando...';
   const agora=new Date().toISOString();
@@ -5194,7 +5205,7 @@ function excluirBarracao(id,nome){
 function doaQtd(id){return Number((_doa[id]||{}).qtd)||0;}
 /* saldo do pallet AGORA, contando o que esta carga já tirou dele */
 function saldoAgora(p){if(!p)return 0;return Math.max(0,sacosDoPallet(p)+(_doaPre[p.id]||0)-doaQtd(p.id));}
-function extrasDoProduto(nome){return extrasNaCarga(nome,null);}
+function extrasDoProduto(nome){return extrasNaCarga(nome,null)+avulsosQrDoProduto(nome);}
 function doadoDoProduto(nome){
   const a=normNome(nome);let t=0;
   Object.keys(_doa).forEach(id=>{if(normNome(_doa[id].produto)===a)t+=doaQtd(id);});
@@ -5204,6 +5215,7 @@ function faltaDoar(nome){return Math.max(0,extrasDoProduto(nome)-doadoDoProduto(
 function faltaDoarTotal(){
   const prods=new Set();
   Object.keys(_alloc).forEach(k=>(_alloc[k]||[]).forEach(id=>{if(sacosExtra(id)>0){const p=_pallets.find(x=>x.id===id);if(p)prods.add(p.produto);}}));
+  _linhasCarr.forEach(l=>{if(avulsosQrDoProduto(l.produto)>0)prods.add(l.produto);});
   return [...prods].map(pr=>({produto:pr,falta:faltaDoar(pr)})).filter(x=>x.falta>0);
 }
 /* sacos a mais × sacos tirados, por produto — o que não fecha */
@@ -5211,6 +5223,7 @@ function conferenciaDoacoes(){
   const prods=new Set();
   Object.keys(_alloc).forEach(k=>(_alloc[k]||[]).forEach(id=>{if(sacosExtra(id)>0){const p=_pallets.find(x=>x.id===id);if(p)prods.add(p.produto);}}));
   Object.keys(_doa).forEach(id=>prods.add(_doa[id].produto));
+  _linhasCarr.forEach(l=>{if(avulsosQrDoProduto(l.produto)>0)prods.add(l.produto);});
   return [...prods].map(pr=>{const e=extrasDoProduto(pr),d=doadoDoProduto(pr);return {produto:pr,extras:e,doado:d,falta:e-d};})
     .filter(x=>x.falta!==0);
 }
@@ -6528,6 +6541,7 @@ function patioFelisTodos(){
 function patioTerminar(){
   pararCam();_torch=false;
   _patioTela='resumo';
+  completarSoltosQr();
   doacaoAutomatica();
   const body=document.getElementById('patio-body');
   const conf=conferenciaDoacoes();
@@ -6541,6 +6555,7 @@ function patioTerminar(){
       <div class="pt-res-n">${i.granel?`${n2(i.feito)} de ${n2(i.alvo)} t`:ehBagNome(l.produto)?`${n0(i.sc)} de ${n0(i.need)} bags`:`${n0(i.pal)} pallets${avulsosPallets(l.key)?` (🏷️ ${n0(avulsosPallets(l.key))} sem QR)`:''} · ${n0(i.sc)} de ${n0(i.need)} sacos`}
         ${i.ok?'<span>✔</span>':`<span class="f">FALTA ${i.granel?n2(i.falta)+' t':(i.pp?n0(i.faltaPal)+' '+(ehBagNome(l.produto)?'bags':nomePallets(i.faltaPal).toLowerCase()):n0(i.faltaSc)+' sc')}</span>`}</div>
       ${ex?`<div class="pt-res-c">➕ já conta ${n0(ex)} sacos a mais (pallet de ${n0(l.palPedido)})</div>`:''}
+      ${(()=>{const q=avulsosDe(l.key).filter(x=>x.motivo===AV_QR&&!x._db).reduce((t,x)=>t+(Number(x.sacos)||0),0);return q?`<div class="pt-res-c">📦 ${n0(q)} sacos avulsos — saem de pallet com QR (automático)</div>`:'';})()}
     </div>`;}).join('');
   const abertos=Object.keys(_doa).map(id=>{const p=_pallets.find(x=>x.id===id);return p?`<div class="pt-li" style="cursor:default;"><b>📦 ${esc(p.produto)} · nº ${esc(String(p.numero||codCurto(p)))}</b><span>−${n0(doaQtd(id))} · sobram ${n0(saldoAgora(p))}</span></div>`:'';}).join('');
   const felHtml=fel.length?`<div class="pt-card" style="margin-top:10px;"><div class="pt-lbl">🏪 FELISBINA — FOI CARREGADO?</div>
@@ -6590,10 +6605,47 @@ function patioLibEncOk(m){
    "etiqueta"…) tem que INFORMAR QUANTOS pallets/bags sem QR foram — entram como carregados (sem QR) e a carga fecha com a ordem. */
 /* (20/11) a regra "a ordem tem que fechar" vale para SACARIA (pallet). Big Bag pode sair menos (carreta leva 40 de 50) — com motivo. */
 const faltaRigida=l=>!l.felis&&!l.granel&&!ehBagNome(l.produto);
+/* (29/12) TRAVA DE QR: com "carga sem QR" desligada (empresa_config.carga_sem_qr=false), nenhum pallet/bag/saco da
+   fábrica sai sem bipar. Pallet sem etiqueta: imprime o rótulo (Central de Rótulos / Acerto de Pallets) e bipa.
+   Fora da trava: granel (balança) e produtos da Felisbina (não têm QR). */
+const _travaQr=()=>!_semQr;
+function travaQrMsg(ls){
+  const txt=(ls||[]).map(l=>`<b>${esc(l.produto)}</b>: bipou ${n0(allocSacks(l.key))} de ${n0(l.sacksNeed)}`).join('<br>');
+  if(_patio) patioFlash('err','⛔','SEM QR NÃO SAI',`${txt?txt+'<br><br>':''}Todo pallet ou bag tem que ser <b>bipado</b>.<br>Pallet sem etiqueta? <b>Imprima o rótulo</b> (Central de Rótulos ou Acerto de Pallets) e bipe.`,{botao:'◀ VOLTAR E BIPAR',depois:()=>{patioFlashFechar();patioAbrirCarga&&patioAbrirCarga();}});
+  else toast('⛔ Sem QR não sai: bipe todos os pallets/bags. Pallet sem etiqueta → imprima o rótulo (Central de Rótulos / Acerto de Pallets) e bipe.','danger');
+  try{beep('err');}catch(e){}
+}
+const avulsoProibido=(l,a)=>_travaQr()&&!a._db&&!l.granel&&!l.felis&&a.motivo!=='granel'&&a.motivo!=='felisbina'&&a.motivo!=='avulso';
+/* (29/12) SACOS AVULSOS com trava: continuam, mas saem de pallet COM QR — o sistema tira do pallet aberto/mais antigo
+   (doação automática), igual aos "sacos a mais". Limite: menos que 1 pallet por produto e o estoque livre com QR. */
+const AV_QR='avulso';
+function avulsosQrDoProduto(nome){
+  if(!_travaQr())return 0; const a=normNome(nome); let s=0;
+  _linhasCarr.forEach(l=>{if(l.granel||l.felis||normNome(l.produto)!==a)return;
+    avulsosDe(l.key).forEach(x=>{if(x.motivo===AV_QR&&!x._db)s+=Number(x.sacos)||0;});});
+  return s;
+}
+function palDaLinha(l){return Number(l.palPedido)||palletPadraoDoProduto(l.produto)||0;}
+/* fecha a ordem com sacos avulsos tirados de pallet com QR, quando falta MENOS de 1 pallet */
+function completarSoltosQr(){
+  if(!_travaQr())return [];
+  const feitos=[];
+  linhasIncompletas().filter(faltaRigida).forEach(l=>{
+    const falta=Math.round(l.sacksNeed-allocSacks(l.key)), pp=palDaLinha(l);
+    if(falta<=0||!pp||falta>=pp)return;
+    const livre=estoqueLivreDoProduto(l.produto).sacos-faltaDoar(l.produto);
+    if(livre<falta)return;
+    (_avulsos[l.key]=_avulsos[l.key]||[]).push({id:'av'+(++_keySeq),sacos:falta,ton:0,unidade:'sc',motivo:AV_QR,obs:'Sacos avulsos — tirados de pallet com QR (automático)'});
+    l.motivoMenos=null; feitos.push({produto:l.produto,sacos:falta});
+  });
+  if(feitos.length)try{salvarRascunho();}catch(e){}
+  return feitos;
+}
 const ehMotivoSemQr=m=>/\bqr\b|qr\s*code|r[oó]tulo|etiqueta|sem\s*c[oó]digo/i.test(String(m||''));
 function patioSemQrPerguntar(){
   const ls=linhasIncompletas().filter(faltaRigida);
   if(!ls.length){ patioFlashFechar(); return; }
+  if(_travaQr()){ travaQrMsg(ls); return; }
   patioFlash('warn','🏷️','QUANTOS SEM QR?',
     `Pallet ou bag sem QR <b>foi no caminhão</b> — informe quantos, para contar como carregado:<div style="display:grid;gap:10px;margin-top:10px;">
      ${ls.map((l,ix)=>{const bag=ehBagNome(l.produto), pp=bag?1:(Number(l.palPedido)||palletPadraoDoProduto(l.produto)||0), falta=Math.round(l.sacksNeed-allocSacks(l.key));
@@ -6604,6 +6656,7 @@ function patioSemQrPerguntar(){
      <button class="pt-btn verde" onclick="patioSemQrOk()">✔ CONFIRMAR</button><button class="pt-btn cinza" onclick="patioFlashFechar();patioAbrirCarga&&patioAbrirCarga()">◀ VOLTAR E BIPAR</button></div>`,{botao:'CANCELAR'});
 }
 function patioSemQrOk(){
+  if(_travaQr()){ travaQrMsg(linhasIncompletas().filter(faltaRigida)); return; }
   const ls=linhasIncompletas().filter(faltaRigida); let algum=false;
   for(let ix=0;ix<ls.length;ix++){ const l=ls[ix], n=parseInt(document.getElementById('sq-n-'+ix)?.value||'0',10)||0, so=parseInt(document.getElementById('sq-s-'+ix)?.value||'0',10)||0; if(n<=0&&so<=0) continue;
     const bag=ehBagNome(l.produto), pp=bag?1:(Number(l.palPedido)||palletPadraoDoProduto(l.produto)||0), falta=Math.round(l.sacksNeed-allocSacks(l.key));
@@ -6619,13 +6672,14 @@ function patioSemQrOk(){
 }
 function patioMotivoMenos(m){
   if(m==='__outro'){m=(document.getElementById('pm-outro')?.value||'').trim();if(!m){beep('err');return;}}
-  if(ehMotivoSemQr(m)){ patioSemQrPerguntar(); return; }
+  if(ehMotivoSemQr(m)){ if(_travaQr()){ travaQrMsg(linhasIncompletas().filter(l=>!l.felis&&!l.granel)); return; } patioSemQrPerguntar(); return; }
   linhasIncompletas().forEach(l=>l.motivoMenos=m);patioFlashFechar();salvarRascunho();patioSalvar();
 }
 /* (16/11) a carga tem que fechar com a ORDEM: se o caminhão levou tudo e faltou bipar (pallet/bag sem rótulo),
    o que falta entra como "sem QR" — pallets do tamanho do caminhão + sacos soltos */
 let _semRotuloPerguntado=false;
 function patioCompletarSemRotulo(){
+  if(_travaQr()){ travaQrMsg(linhasIncompletas().filter(l=>!l.felis&&!l.granel)); return; }
   linhasIncompletas().filter(l=>!l.felis&&!l.granel).forEach(l=>{
     const falta=Math.round(l.sacksNeed-allocSacks(l.key)); if(falta<=0)return;
     const bag=ehBagNome(l.produto), pp=bag?1:(Number(l.palPedido)||palletPadraoDoProduto(l.produto)||0);
@@ -6644,10 +6698,17 @@ async function patioSalvar(){
   if(felPend.length){patioFlash('warn','🏪','RESPONDA A FELISBINA',`Toque em ✔ ou ✕ em:<br><b>${felPend.map(l=>esc(String(l.produto||'').replace(/\s*\(Felisbina\)\s*$/i,''))).join('<br>')}</b>`,{botao:'OK'});return;}
   /* (20/11) A ORDEM TEM QUE FECHAR: só finaliza com a quantidade da ordem — bipando ou declarando pallet/bag SEM QR.
      Não existe mais "saiu menos" com motivo (028551: 1.800 de 2.000 saiu sem explicação). */
+  if(completarSoltosQr().length){ patioTerminar(); return; }
   if(linhasIncompletas().some(faltaRigida)){ patioSemQrPerguntar(); return; }
   const semMot=linhasIncompletas().filter(l=>!l.motivoMenos);
   if(semMot.length&&!_semRotuloPerguntado){
     const fal=semMot.filter(l=>!l.felis&&!l.granel);
+    if(fal.length&&_travaQr()){
+      patioFlash('warn','✋','FALTOU BIPAR?',
+        `${fal.map(l=>`<b>${esc(l.produto)}</b>: bipou ${n0(allocSacks(l.key))} de ${n0(l.sacksNeed)}`).join('<br>')}<br><br>Foi mais no caminhão? <b>Volte e bipe</b> — bag/pallet sem etiqueta: imprima o rótulo e bipe. Sem QR não sai.`,
+        {botao:'◀ VOLTAR E BIPAR',depois:()=>{patioFlashFechar();patioAbrirCarga&&patioAbrirCarga();},botao2:'SAIU MENOS MESMO',depois2:()=>{_semRotuloPerguntado=true;patioSalvar();}});
+      return;
+    }
     if(fal.length){
       patioFlash('warn','✋','FALTOU BIPAR?',
         `${fal.map(l=>`<b>${esc(l.produto)}</b>: bipou ${n0(allocSacks(l.key))} de ${n0(l.sacksNeed)}`).join('<br>')}<br><br><b>O caminhão levou a ordem inteira?</b>`,
