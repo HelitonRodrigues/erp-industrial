@@ -27,7 +27,7 @@
   };
   const FINANCEIRO = ['ANALISE DE AVAL', 'APROVACAO - DIRETOR', 'APROVACAO - GESTOR', 'APROVACAO - REPRESENTANTE', 'EM ABERTO'];
 
-  let _planos = [], _turnos = [], _produtos = [], _aliases = [], _cap = {}, _casa = {};
+  let _planos = [], _turnos = [], _produtos = [], _aliases = [], _cap = {}, _casa = {}, _fator = {};
 
   const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
   const addDias = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
@@ -191,7 +191,7 @@
         else { const di = (t.calendario || {})[DIAS[dow(iso)]]; if (di && di.ativo !== false && di.inicio && di.fim) m = Math.max(0, minutos(di.inicio, di.fim) - (Number(t.refeicao_min) || 0)); }
         mins += m * (Number(s.eficiencia) || 100) / 100;
       });
-      return { nome: b.linhaNome, horas: mins / 60, cap, capTodas };
+      return { nome: b.linhaNome, horas: mins / 60 * (Number(_fator[b.linhaNome]) || 1), cap, capTodas };   // fatorHoras: link do representante vê 20% a menos na Linha 2 (30/12)
     });
     return (_cap[iso] = { semPlano: false, linhas, estado, trabalha, plano: pl.nome || pl.codigo });
   }
@@ -254,7 +254,7 @@
 
   G.ProgMotor = {
     FAM, DIAS, norm, addDias, dow, prodNorm,
-    iniciar(o) { _planos = o.planos || []; _turnos = o.turnos || []; _produtos = o.produtos || []; _aliases = o.aliases || []; _cap = {}; _casa = {}; },
+    iniciar(o) { _planos = o.planos || []; _turnos = o.turnos || []; _produtos = o.produtos || []; _aliases = o.aliases || []; _fator = o.fatorHoras || {}; _cap = {}; _casa = {}; },
     casarProduto, familia, grupo, material, itens, ehFinanceiro, dataDe, COLUNAS, coluna, prioridade, contaCapacidade,
     capacidadeDia, linhasDaFamilia, linhaDoItem, capHora, encaixarDia, livre,
   };
