@@ -243,9 +243,9 @@ function recalc(){ D.ordens.forEach(o=>{ o.saiu=!!o.saida; o.dia=(o.saida||o.che
 let tab='res', selO=null, fDia=null, fSt='pend', qO='', fOc='abertas', fTes=null;
 const tons=(fld)=>D.ordens.reduce((s,o)=>s+o.pedidos.reduce((a,p)=>a+p.linhas.reduce((b,l)=>b+(l.kg&&l.fat>0? (l[fld]||0)*l.kg:0),0),0),0)/1000;
 function tabs(){ const pend=D.ordens.filter(o=>o.nb).length, ab=Object.values(OC).filter(x=>x.status!=='resolvida').length, so=D.semord.filter(s=>!s.amostra&&s.linhas.some(l=>!(OC[key('',s.ped,l.prod)]&&OC[key('',s.ped,l.prod)].status==='resolvida'))).length;
- const T=[['res','Resumo',0],['dia','Dia a dia',0],['ord','Ordens',pend],['oc','Ocorrências',ab],['sem','Faturado sem ordem',so],['canc','NF canceladas',CANC.filter(c=>c.sit==='bad').length]];
+ const T=[['res','Resumo',0],['fech','📅 Fechamento diário',D.ordens.filter(o=>o.saiu&&o.nb).length],['dia','Dia a dia',0],['ord','Ordens',pend],['oc','Ocorrências',ab],['sem','Faturado sem ordem',so],['canc','NF canceladas',CANC.filter(c=>c.sit==='bad').length]];
  document.getElementById('tabs').innerHTML=T.map(([k,t,c])=>`<div class="tab ${tab===k?'on':''}" onclick="tab='${k}';render()">${t}${c?`<span class="cnt r">${c}</span>`:''}</div>`).join(''); }
-function render(){ if(NAV.length) navRender(); tabs(); ({res:vRes,dia:vDia,ord:vOrd,oc:vOc,sem:vSem,canc:vCanc})[tab](document.getElementById('view')); }
+function render(){ if(NAV.length) navRender(); tabs(); ({res:vRes,fech:vFech,dia:vDia,ord:vOrd,oc:vOc,sem:vSem,canc:vCanc})[tab](document.getElementById('view')); }
 let selP=null, soDif=false;
 const FAB=p=>/^(liga concentrado|sikal concentrado|geoplus|liga original 20|caulim|big bag)/i.test(p);
 const unid=p=>!FAB(p)?'un':isBag(p)?'bag':'sc';
@@ -456,7 +456,7 @@ function vCanc(v){ v.innerHTML=`<div class="box">O sistema guarda cada importaç
    Faturado = fat_nf_itens (planilha de faturamento do portal importada aqui).
    Carregado = ordens do ERP (romaneios → portaria saída) + bipagem (carregamentos.itens) + DSM (granel).
    Tudo é montado no navegador a cada mês aberto; nada aqui altera estoque, ordem ou NF. */
-let D={ordens:[],semord:[],tes:[],granel:[]}, VINCS=[], CANC=[], DEPARA={}, SEMDEPARA=[], IMPORTS=[], ULTIMP=null;
+let D={ordens:[],semord:[],tes:[],granel:[]}, CORR=[], FECHP={}, VINCS=[], CANC=[], DEPARA={}, SEMDEPARA=[], IMPORTS=[], ULTIMP=null;
 const OC={};
 const TESG={501:'Venda',504:'Bonificação',509:'Doação',511:'Amostra grátis',512:'Transferência ICMS',523:'Revenda (Felisbina)',524:'Revenda (Felisbina)',566:'Nutrição animal SP',580:'Nutrição animal fora SP',570:'Consumidor final',578:'Topdry'};
 const pedNorm=p=>(String(p||'').toUpperCase().match(/^[A-Z0-9]+/)||[''])[0];
@@ -484,6 +484,7 @@ async function carregarMes(m){
   todos(_supabase.from('fat_importacoes').select('*').order('importado_em',{ascending:false})),
   todos(_supabase.from('fat_vinculos').select('*'))]);
  VINCS=vincs;
+ try{ FECHP={}; (await todos(_supabase.from('portaria_fechamentos').select('data,fechado_por,fechado_em').gte('data',ini).lte('data',fim),'data')).forEach(f=>FECHP[f.data]=f); }catch(e){ FECHP={}; }
  DEPARA={}; dp.forEach(x=>DEPARA[x.produto_protheus.trim()]=x); IMPORTS=imps; ULTIMP=imps[0]||null;
  Object.keys(OC).forEach(k=>delete OC[k]);
  ocs.forEach(o=>OC[key(o.ordem||'',o.pedido,o.produto)]={id:o.id,acao:o.acao,resp:o.responsavel,prazo:o.prazo,status:o.status,txt:o.descricao||'—',em:o.criado_em?new Date(o.criado_em).toLocaleDateString('pt-BR').slice(0,5):'',auto:o.auto,hist:o.historico||[]});
@@ -507,6 +508,7 @@ async function carregarMes(m){
    roms=roms.concat(r2.filter(r=>!amo.some(a=>a.id===r.id))); amo.push(...r2.filter(r=>r.amostra&&!amo.some(a=>a.id===r.id)));
    const p2=await emLotes(r2.map(r=>r.portaria_id).filter(Boolean),ids=>todos(_supabase.from('portaria').select('id,placa,hora_chegada,hora_saida,peso_liquido,romaneio_id,status').in('id',ids))); PORT.push(...p2);
    itens=itens.concat(await emLotes(r2.map(r=>r.id),ids=>todos(_supabase.from('romaneio_itens').select('romaneio_id,pedido,cliente,produto,produto_erp,quantidade').in('romaneio_id',ids)))); } }
+ try{ const pidsC=[...new Set(PORT.map(p=>p.id))]; CORR=[]; for(let i=0;i<pidsC.length;i+=60){ const ids=pidsC.slice(i,i+60); CORR.push(...await todos(_supabase.from('fat_correcoes').select('*').or(`portaria_id.in.(${ids.join(',')}),portaria_troca.in.(${ids.join(',')})`))); } CORR=[...new Map(CORR.map(c=>[c.id,c])).values()]; }catch(e){ console.warn('[fat] correções:',e); CORR=[]; }
  const amoIds=new Set(amo.map(a=>a.id)), amoPeds=new Set(itens.filter(i=>amoIds.has(i.romaneio_id)).map(i=>pedNorm(i.pedido)));
  const romOk=roms.filter(r=>!r.amostra);
  const nums=romOk.map(r=>r.numero), pIds=romOk.map(r=>r.portaria_id).filter(Boolean);
@@ -540,7 +542,7 @@ async function carregarMes(m){
   Object.entries(CARR).forEach(([k,q])=>{ const [pd,pr]=k.split('|'); if(!pd) return; const P=peds[pd]=peds[pd]||{cli:'',l:{}}; const l=P.l[pr]=P.l[pr]||{ord:0,car:0,fat:0,nfs:[]}; l.car+=q; });
   Object.keys(peds).forEach(pd=>{ if(FAT[pd]){ usados.add(pd); Object.entries(FAT[pd]).forEach(([pr,x])=>{ const l=peds[pd].l[pr]=peds[pd].l[pr]||{ord:0,car:0,fat:0,nfs:[]}; l.fat=+x.q.toFixed(2); l.nfs=[...x.nfs].sort(); l.bon=x.bon; l.tes=[...x.tes]; l.valor=x.valor; }); } });
   const nfa=[...new Set(nfsP.filter(n=>n.portaria_id===r.portaria_id).map(n=>nfNorm(n.numero)))];
-  ord.push({ordem:r.numero,placa:p.placa||r.placa,saida:locStr(p.hora_saida),chegada:locStr(p.hora_chegada),peso:p.peso_liquido,nf_anexadas:nfa,
+  ord.push({ordem:r.numero,pid:p.id||r.portaria_id||null,rid:r.id,placa:p.placa||r.placa,saida:locStr(p.hora_saida),chegada:locStr(p.hora_chegada),peso:p.peso_liquido,nf_anexadas:nfa,
    fatplaca:[...new Set(Object.keys(peds).flatMap(pd=>[...(FATPLACA[pd]||[])]))],
    pedidos:Object.entries(peds).map(([pd,P])=>({ped:pd,cli:P.cli||'',linhas:Object.entries(P.l).map(([pr,l])=>({prod:pr,...l,kg:kgDe(pr),tes:l.tes||[],valor:l.valor||0,vinc:VINC[pd+'|'+pr]||null}))}))}); });
  // 5) faturado sem ordem
@@ -583,11 +585,11 @@ function sugerirVinculos(){ D.semord.forEach(s=>s.linhas.forEach(l=>{ l.sug=null
   const c=D.semord.filter(s=>!s.amostra&&_mesmoCli(p.cli,s.cli)&&Math.abs(new Date(s.emissao)-new Date(dia||s.emissao))<=4*86400e3)
    .flatMap(s=>s.linhas.filter(x=>x.prod===l.prod&&!x.sug&&Math.abs(x.fat-l.car)<=tol).map(x=>({s,x})));
   if(c.length===1){ l.sug={ped:c[0].s.ped,fat:c[0].x.fat,nfs:c[0].x.nfs}; c[0].x.sug={ordem:o.ordem,ped:p.ped}; } }))); }
-async function vincular(ordem,pedOrd,pedFat,prod){ if(!checkPerm('faturado_carregado','edit')){ toast('Sem permissão.','danger'); return; }
- if(!(await erpConfirm(`Juntar a NF do pedido ${pedFat} com a ordem ${ordem} (pedido ${pedOrd})?\n\n${prod.replace(' (Felisbina)','')}\n\nSó muda a conferência: não mexe em estoque, ordem, bipagem nem NF.`,{titulo:'🔗 Vincular',ok:'Vincular'}))) return;
- const r=await db(_supabase.from('fat_vinculos').insert({ordem,pedido_ordem:pedOrd,pedido_fat:pedFat,produto:prod,criado_por:quem()}),'vincular'); if(r.error) return;
+async function vincular(ordem,pedOrd,pedFat,prod,obs){ if(!checkPerm('faturado_carregado','edit')){ toast('Sem permissão.','danger'); return; }
+ if(obs===undefined&&!(await erpConfirm(`Juntar a NF do pedido ${pedFat} com a ordem ${ordem} (pedido ${pedOrd})?\n\n${prod.replace(' (Felisbina)','')}\n\nSó muda a conferência: não mexe em estoque, ordem, bipagem nem NF.`,{titulo:'🔗 Vincular',ok:'Vincular'}))) return;
+ const r=await db(_supabase.from('fat_vinculos').insert({ordem,pedido_ordem:pedOrd,pedido_fat:pedFat,produto:prod,obs:obs||null,criado_por:quem()}),'vincular'); if(r.error) return false;
  await addLog('VINCULAR','FATURADO_CARREGADO',ordem,`NF do pedido ${pedFat} vinculada à ordem ${ordem}/${pedOrd} · ${prod}`);
- toast('🔗 Vinculado — agora contam juntos.','success'); await trocarMes(mesR); }
+ toast('🔗 Vinculado — agora contam juntos.','success'); await trocarMes(mesR); return true; }
 async function desvincular(id){ const v=VINCS.find(x=>x.id===id); if(!v) return; if(!checkPerm('faturado_carregado','edit')){ toast('Sem permissão.','danger'); return; }
  if(!(await erpConfirm(`Desfazer o vínculo do pedido ${v.pedido_fat} com a ordem ${v.ordem}?`,{titulo:'Desfazer vínculo',ok:'Desfazer'}))) return;
  const r=await db(_supabase.from('fat_vinculos').delete().eq('id',id),'desfazer vínculo'); if(r.error) return;
@@ -617,6 +619,189 @@ function vincPick(ordem,ped,prod){ const L=_pendLinhas(prod), me=L.find(x=>x.ord
    <td class="num">${x.sugerido?'<span class="sub">sugerido </span>':''}<button class="bt sm ${x.sugerido?'pri':''}" onclick="${juntar(x)}">Juntar</button></td></tr>`).join('')||`<tr><td colspan="5" class="sub" style="padding:18px">${parcial?'Este pedido tem NF e carga, só que em quantidades diferentes ('+fmt(me.fat)+' faturado × '+fmt(me.car)+' carregado) — não é caso de juntar. Use ＋ Ocorrência (ex.: NF complementar, cancelar/corrigir NF) ou ✔ Resolver com justificativa.':'Nenhuma linha do outro lado com este produto no mês. Use ＋ Ocorrência ou ✔ Resolver com justificativa.'}</td></tr>`}</tbody></table></div>`};
  NAV.length?navPush(v):navOpen(v); }
 function tagVinc(l){ return l.vinc?`<div class="sub" style="margin-top:4px">🔗 NF no pedido <b>${l.vinc.pedido_fat}</b> · ${l.vinc.criado_por||''} <a href="#" onclick="event.preventDefault();event.stopPropagation();desvincular('${l.vinc.id}')" style="color:var(--bad)">desfazer</a></div>`:''; }
+
+/* ═══ 📅 FECHAMENTO DIÁRIO (30/12) — os caminhões do dia (como no Fechamento da Portaria) com carregado × faturado.
+   ✏️ Corrigir, mesmo com o dia já fechado na Portaria:
+   🔁 Trocar a ordem inteira — RPC fat_trocar_ordem (migração 223): Portaria + ordem + bipagem + pallets + laudo + NF anexada
+      passam para a ordem certa; se ela estava em outro caminhão, os dois trocam. Foto do "antes" em fat_correcoes → ↩ Desfazer.
+   🔗 Um produto em outro pedido — fat_vinculos (só conferência), agora com busca livre de qualquer pedido/ordem do mês.
+   A Portaria mostra no Fechamento só o que foi alterado (quem, quando, motivo). ═══ */
+let fFD=null, fFDTodos=false, TRQ={ord:null,q:'',res:[],sel:null,plan:null}, PRQ={ord:null,k:null,q:''};
+const _e=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const dtH=ts=>ts?new Date(ts).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
+const corrDe=pid=>pid?CORR.filter(c=>!c.desfeito_em&&(c.portaria_id===pid||c.portaria_troca===pid)).sort((a,b)=>String(b.feito_em).localeCompare(String(a.feito_em)))[0]||null:null;
+const corrEra=(c,pid)=>c.portaria_id===pid?c.ordem_de:c.ordem_para;
+const corrTag=o=>{ const c=corrDe(o.pid); return c?`<div class="sub" style="color:#7c3aed;font-weight:700">✏️ era ${_e(corrEra(c,o.pid))} · ${_e(c.feito_por||'')} ${dtH(c.feito_em)}</div>`:''; };
+function fdIr(d){ if(!d) return; if(d.slice(0,7)!==mesR){ trocarMes(d.slice(0,7)).then(()=>{ fFD=d; tab='fech'; render(); }); return; } fFD=d; render(); }
+function fdProds(o){ const P={}; o.pedidos.forEach(p=>p.linhas.forEach(l=>{ const x=P[l.prod]=P[l.prod]||{car:0,fat:0}; x.car+=l.car||0; x.fat+=l.fat||0; })); return P; }
+function vFech(v){
+ const dias=[...new Set(D.ordens.filter(o=>o.saiu&&o.dia).map(o=>o.dia))].sort();
+ if(!fFD||!fFD.startsWith(mesR)) fFD=dias.filter(d=>d<=hojeS()).pop()||dias[0]||mesR+'-01';
+ const L=D.ordens.filter(o=>o.saiu&&(fFDTodos||o.dia===fFD)).sort((a,b)=>(a.saida||'').localeCompare(b.saida||''));
+ const ant=dias.filter(d=>d<fFD).pop(), prox=dias.find(d=>d>fFD);
+ const nb=L.filter(o=>o.nb).length, ok=L.filter(o=>!o.nb&&!o.nw).length, fp=FECHP[fFD];
+ const lin=o=>{ const P=fdProds(o), vs=VINCS.filter(x=>x.ordem===o.ordem);
+  return `<tr class="pr" onclick="if(!event.target.closest('button'))navOpen(vOrdem('${o.ordem}'))">
+  <td class="num">${hr(o.saida)}</td><td><b>${_e(o.placa||'—')}</b></td>
+  <td><b>${_e(o.ordem)}</b>${corrTag(o)}${vs.length?`<div class="sub">🔗 ${vs.length} produto(s) em outro pedido</div>`:''}</td>
+  <td>${o.pedidos.map(p=>`<div style="font-size:13.5px"><span class="tag">${_e(p.ped)}</span>${_e((p.cli||'').slice(0,30))}</div>`).join('')}</td>
+  <td>${Object.entries(P).map(([pr,x])=>{ const df=Math.abs(x.fat-x.car)>(isBag(pr)?Math.max(1,x.car*0.05):0.5);
+   return `<div style="font-size:13.5px;white-space:nowrap">${_e(pr.replace(' (Felisbina)',''))}: <span class="erpc">${fmt(x.car)}</span> × <span class="fatc">${fmt(x.fat)}</span>${df?' <span class="diffcell">≠</span>':''}</div>`; }).join('')}</td>
+  <td>${dot(o.st[0],o.st[1])}</td>
+  <td class="num"><button class="bt sm ${o.nb?'pri':''}" onclick="navOpen(vCorrigir('${o.ordem}'))">✏️ Corrigir</button></td></tr>`; };
+ let corpo='';
+ if(fFDTodos){ const g={}; L.forEach(o=>(g[o.dia]=g[o.dia]||[]).push(o));
+  corpo=Object.keys(g).sort().map(d=>{ const f=FECHP[d], b=g[d].filter(o=>o.nb).length;
+   return `<tr class="sgrp"><td colspan="7">${dt(d)} · ${g[d].length} caminhões${b?' · <span style="color:var(--bad)">'+b+' com divergência</span>':''}${f?' · 🔒 portaria fechada':''}</td></tr>`+g[d].map(lin).join(''); }).join(''); }
+ else corpo=L.map(lin).join('');
+ v.innerHTML=`<div class="card" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px">
+  <button class="bt sm" ${!ant||fFDTodos?'disabled':''} onclick="fdIr('${ant||''}')">◀</button>
+  <input type="date" class="in" style="width:170px" value="${fFD}" onchange="fdIr(this.value)" ${fFDTodos?'disabled':''}>
+  <button class="bt sm" ${!prox||fFDTodos?'disabled':''} onclick="fdIr('${prox||''}')">▶</button>
+  <div class="seg"><button class="${!fFDTodos?'on':''}" onclick="fFDTodos=false;render()">Dia</button><button class="${fFDTodos?'on':''}" onclick="fFDTodos=true;render()">Todos do mês</button></div>
+  <div class="sp"></div><span class="st">🚚 ${L.length} caminhões</span>${dot('ok',ok+' ok')}${nb?dot('bad',nb+' com divergência'):''}
+  ${!fFDTodos?(fp?`<span class="tag">🔒 Portaria fechada · ${_e(fp.fechado_por||'')} ${dtH(fp.fechado_em)}</span>`:'<span class="tag">Portaria em aberto</span>'):''}</div>
+  <div class="box">Cada caminhão: <span class="erpc">carregado</span> × <span class="fatc">faturado</span>. Ordem ou pedido errado? <b>✏️ Corrigir</b> — vale mesmo com o dia fechado na Portaria. Toda correção fica registrada (quem, quando, motivo) e aparece no Fechamento da Portaria.</div>
+  <div class="card" style="padding:0"><table class="pt"><thead><tr><th>Saída</th><th>Placa</th><th>Ordem</th><th>Pedidos · clientes</th><th>Produtos <span class="erpc">carregado</span> × <span class="fatc">faturado</span></th><th>Situação</th><th></th></tr></thead>
+  <tbody>${corpo||'<tr><td colspan="7" class="sub" style="padding:22px">Nenhum caminhão saiu neste dia.</td></tr>'}</tbody></table></div>`; }
+
+const vCorrigir=ord=>({t:'✏️ Corrigir · ordem '+ord,h:()=>{ const o=D.ordens.find(x=>x.ordem===ord); if(!o) return '<div class="card">Ordem não encontrada.</div>';
+ const c=corrDe(o.pid);
+ return `${c?`<div class="box w">✏️ Ordem alterada: era <b>${_e(corrEra(c,o.pid))}</b>, ficou <b>${_e(o.ordem)}</b> · ${_e(c.feito_por||'')} em ${dtH(c.feito_em)}<br><span class="sub">Motivo: ${_e(c.motivo||'—')}</span>
+  <div style="margin-top:8px"><button class="bt sm" onclick="desfazerCorr('${c.id}')">↩ Desfazer esta troca</button></div></div>`:''}
+  <div class="acts" style="margin-bottom:16px">
+   <div class="ac" style="padding:18px" onclick="TRQ={ord:'${ord}',q:'',res:trqDoDia('${ord}'),sel:null,plan:null};navPush(vTrocar('${ord}'))"><div style="font-size:18px">🔁 Trocar a ordem inteira</div>
+    <small>O caminhão levou outra ordem. Portaria, Carregamento, pallets e NF anexada passam para a ordem certa. Se ela estava em outro caminhão, os dois trocam.</small></div>
+   <div class="ac" style="padding:18px" onclick="PRQ={ord:'${ord}',k:null,q:''};navPush(vProdOutro('${ord}'))"><div style="font-size:18px">🔗 Um produto em outro pedido</div>
+    <small>A ordem está certa. Só um produto foi faturado ou carregado em outro pedido — escolha qualquer pedido ou ordem.</small></div></div>
+  ${ordemHTML(o)}`; }});
+
+/* ── 🔁 trocar a ordem ── */
+function trqDeOrdem(o){ const prods={}; o.pedidos.forEach(p=>p.linhas.forEach(l=>{ if(l.ord) prods[l.prod]=(prods[l.prod]||0)+l.ord; }));
+ return {numero:o.ordem,rid:o.rid,pid:o.pid,placa:o.placa,saida:o.saida,peds:o.pedidos.map(p=>p.ped+' · '+(p.cli||'').slice(0,24)),prods}; }
+function trqDoDia(ord){ const o=D.ordens.find(x=>x.ordem===ord); if(!o) return [];
+ return D.ordens.filter(x=>x.ordem!==ord&&x.dia&&Math.abs(new Date(x.dia)-new Date(o.dia))<=86400e3).map(trqDeOrdem); }
+async function trqBuscar(ord){ const q=(document.getElementById('trq-q')?.value||'').trim(); TRQ.q=q; if(q.length<2){ toast('Digite pelo menos 2 letras ou números.','warning'); return; }
+ const box=document.getElementById('trq-res'); if(box) box.innerHTML='<div class="sub">⏳ Buscando…</div>';
+ try{ const lk='%'+q.replace(/[%_,()]/g,' ').trim()+'%';
+  const [a,b,c]=await Promise.all([
+   _supabase.from('romaneios').select('id').ilike('numero',lk).limit(25),
+   _supabase.from('romaneio_itens').select('romaneio_id').or(`pedido.ilike.${lk},cliente.ilike.${lk}`).limit(80),
+   _supabase.from('portaria').select('id').ilike('placa',lk).order('hora_chegada',{ascending:false}).limit(25)]);
+  let ids=new Set([...(a.data||[]).map(x=>x.id),...(b.data||[]).map(x=>x.romaneio_id)]);
+  if((c.data||[]).length){ const r=await _supabase.from('romaneios').select('id').in('portaria_id',c.data.map(x=>x.id)); (r.data||[]).forEach(x=>ids.add(x.id)); }
+  const o=D.ordens.find(x=>x.ordem===ord); ids.delete(o&&o.rid); ids=[...ids].slice(0,40);
+  if(!ids.length){ TRQ.res=[]; render(); return; }
+  const [rs,its]=await Promise.all([_supabase.from('romaneios').select('id,numero,placa,portaria_id,amostra').in('id',ids),_supabase.from('romaneio_itens').select('romaneio_id,pedido,cliente,produto,produto_erp,quantidade').in('romaneio_id',ids)]);
+  const R=(rs.data||[]).filter(r=>!r.amostra), pids=R.map(r=>r.portaria_id).filter(Boolean);
+  const pt=pids.length?(await _supabase.from('portaria').select('id,placa,hora_saida,hora_chegada').in('id',pids)).data||[]:[];
+  TRQ.res=R.map(r=>{ const p=pt.find(x=>x.id===r.portaria_id)||{}, I=(its.data||[]).filter(i=>i.romaneio_id===r.id), prods={}, peds={};
+   I.forEach(i=>{ const pr=i.produto_erp||i.produto; prods[pr]=(prods[pr]||0)+(parseFloat(i.quantidade)||0); peds[pedNorm(i.pedido)]=(i.cliente||'').slice(0,24); });
+   return {numero:r.numero,rid:r.id,pid:r.portaria_id,placa:p.placa||r.placa,saida:locStr(p.hora_saida||p.hora_chegada),peds:Object.entries(peds).map(([k,c])=>k+' · '+c),prods}; })
+   .sort((x,y)=>String(y.saida||'').localeCompare(String(x.saida||'')));
+ }catch(e){ console.error(e); toast('Erro na busca: '+(e.message||e),'danger'); }
+ render(); }
+function trqResHTML(ord){ const o=D.ordens.find(x=>x.ordem===ord)||{};
+ if(!TRQ.res.length) return `<div class="sub" style="padding:10px">${TRQ.q?'Nada encontrado para "'+_e(TRQ.q)+'".':'Nenhum outro caminhão no mesmo dia. Busque pelo número da ordem, pedido, cliente ou placa.'}</div>`;
+ return `<div class="sub" style="margin-bottom:6px">${TRQ.q?'Resultado da busca':'Caminhões do mesmo dia (± 1 dia)'}</div><table class="pt"><thead><tr><th>Ordem</th><th>Saída</th><th>Placa</th><th>Pedidos · clientes</th><th>Produtos da ordem</th><th></th></tr></thead><tbody>
+ ${TRQ.res.map((r,i)=>`<tr ${TRQ.sel&&TRQ.sel.rid===r.rid?'class="sel"':''}><td><b>${_e(r.numero)}</b>${r.pid&&r.pid!==o.pid?'<div class="sub">em outro caminhão — os dois trocam</div>':!r.pid?'<div class="sub">sem caminhão</div>':''}</td>
+  <td>${r.saida?dt(r.saida)+' '+hr(r.saida):'—'}</td><td>${_e(r.placa||'—')}</td><td>${r.peds.map(x=>`<div style="font-size:13px">${_e(x)}</div>`).join('')}</td>
+  <td>${Object.entries(r.prods).map(([p,q])=>`<div style="font-size:13px;white-space:nowrap">${_e(p.replace(' (Felisbina)',''))} <b>${fmt(q)}</b></div>`).join('')}</td>
+  <td class="num"><button class="bt sm pri" onclick="trqEscolher('${ord}',${i})">Escolher</button></td></tr>`).join('')}</tbody></table>`; }
+const normP=s=>String(s||'').replace(/\s*\(Felisbina\)\s*$/i,'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
+/* a bipagem leva o pedido/cliente da ordem antiga: na ordem nova cada produto passa para o pedido que tem esse produto */
+function remapItens(itens,dest){ const rest=dest.map(d=>({ped:d.pedido,cli:d.cliente,cid:d.cidade,prod:normP(d.produto_erp||d.produto),q:parseFloat(d.quantidade)||0})), sem=new Set(), ok={};
+ const out=(itens||[]).map(it=>{ if(!it||it.doador) return it; const pn=normP(it.produto), cand=rest.filter(r=>r.prod===pn);
+  if(!cand.length){ if(pn) sem.add(it.produto); return it; }
+  const q=Number(it.sacos)||Number(it.ton)||1, c=cand.find(r=>r.q>=q)||cand.find(r=>r.q>0)||cand[0]; c.q-=q;
+  const k=it.produto+'|'+c.ped; ok[k]=(ok[k]||0)+q;
+  return {...it,pedido:c.ped,cliente:c.cli||it.cliente,cidade:c.cid||it.cidade}; });
+ return {itens:out,sem:[...sem],ok}; }
+async function trqEscolher(ord,i){ const o=D.ordens.find(x=>x.ordem===ord), r=TRQ.res[i]; if(!o||!r) return;
+ if(!o.pid){ toast('Este caminhão não tem saída na portaria — não dá para trocar a ordem.','warning'); return; }
+ TRQ.sel=r; TRQ.plan=null; render();
+ try{ const [iX,iY,cg]=await Promise.all([
+   o.rid?_supabase.from('romaneio_itens').select('pedido,cliente,cidade,produto,produto_erp,quantidade').eq('romaneio_id',o.rid):{data:[]},
+   _supabase.from('romaneio_itens').select('pedido,cliente,cidade,produto,produto_erp,quantidade').eq('romaneio_id',r.rid),
+   _supabase.from('carregamentos').select('id,ordem_numero,itens').in('ordem_numero',[ord,r.numero])]);
+  const cargas=[], vai=[], volta=[]; let semVai=new Set(), semVolta=new Set();
+  (cg.data||[]).forEach(c=>{ const paraY=c.ordem_numero===ord, m=remapItens(c.itens,paraY?(iY.data||[]):(iX.data||[]));
+   cargas.push({id:c.id,itens:m.itens}); (paraY?vai:volta).push(m.ok); m.sem.forEach(s=>(paraY?semVai:semVolta).add(s)); });
+  TRQ.plan={cargas,vai,volta,semVai:[...semVai],semVolta:[...semVolta],nCargaX:(cg.data||[]).filter(c=>c.ordem_numero===ord).length,nCargaY:(cg.data||[]).filter(c=>c.ordem_numero===r.numero).length};
+ }catch(e){ console.error(e); toast('Erro ao montar a troca: '+(e.message||e),'danger'); TRQ.sel=null; }
+ render(); setTimeout(()=>document.getElementById('trq-prev')?.scrollIntoView({behavior:'smooth',block:'start'}),60); }
+function trqPrevHTML(ord){ const o=D.ordens.find(x=>x.ordem===ord), r=TRQ.sel, P=TRQ.plan; if(!P) return '<div class="card sub">⏳ Montando a troca…</div>';
+ const dois=r.pid&&r.pid!==o.pid;
+ const lista=arr=>{ const t={}; arr.forEach(m=>Object.entries(m).forEach(([k,q])=>t[k]=(t[k]||0)+q)); return Object.entries(t).map(([k,q])=>{const [p,pd]=k.split('|'); return `<div style="font-size:13.5px">✔ ${_e(p.replace(' (Felisbina)',''))} <b>${fmt(q)}</b> → pedido <b>${_e(pd)}</b></div>`;}).join(''); };
+ return `<div class="card" style="margin-top:14px;border:2px solid var(--pri)"><h4>Como fica</h4>
+  <div class="grid" style="grid-template-columns:1fr ${dois?'1fr':''};gap:14px">
+   <div class="box" style="margin:0">🚚 <b>${_e(o.placa)}</b> (saiu ${dt(o.saida)} ${hr(o.saida)})<br>ordem <s>${_e(ord)}</s> → <b>${_e(r.numero)}</b>
+    <div style="margin-top:8px">${P.nCargaX?lista(P.vai):'<div class="sub">sem bipagem</div>'}</div>
+    ${P.semVai.length?`<div class="sub" style="color:var(--bad);margin-top:6px">⚠ A ordem ${_e(r.numero)} não tem: ${P.semVai.map(_e).join(', ')} — fica como "bipado fora da ordem" (acerte com 🔗).</div>`:''}</div>
+   ${dois?`<div class="box" style="margin:0">🚚 <b>${_e(r.placa||'—')}</b> (saiu ${r.saida?dt(r.saida)+' '+hr(r.saida):'—'})<br>ordem <s>${_e(r.numero)}</s> → <b>${_e(ord)}</b>
+    <div style="margin-top:8px">${P.nCargaY?lista(P.volta):'<div class="sub">sem bipagem</div>'}</div>
+    ${P.semVolta.length?`<div class="sub" style="color:var(--bad);margin-top:6px">⚠ A ordem ${_e(ord)} não tem: ${P.semVolta.map(_e).join(', ')}.</div>`:''}</div>`:''}</div>
+  <div class="sub" style="margin-top:10px">Estoque não muda (os pallets são os mesmos). Portaria, ordem, bipagem, pallets, laudo e NF anexada passam juntos. Dá para desfazer.</div>
+  <div class="f"><label>Motivo (obrigatório)</label><textarea id="trq-mot" rows="2" oninput="TRQ.mot=this.value" placeholder="Ex.: motorista pegou a ordem do outro caminhão">${_e(TRQ.mot||'')}</textarea></div>
+  <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:12px"><button class="bt" onclick="TRQ.sel=null;TRQ.plan=null;render()">Cancelar</button><button class="bt go" onclick="trqConfirmar('${ord}')">✔ Confirmar troca</button></div></div>`; }
+const vTrocar=ord=>({t:'🔁 Trocar a ordem',h:()=>{ const o=D.ordens.find(x=>x.ordem===ord); if(!o) return '<div class="card">Ordem não encontrada.</div>';
+ return `<div class="box">Caminhão <b>${_e(o.placa||'—')}</b> saiu ${o.saida?dt(o.saida)+' '+hr(o.saida):'—'} com a ordem <b>${_e(ord)}</b>. Qual é a ordem certa?</div>
+  <div class="card"><div style="display:flex;gap:8px"><input class="in" id="trq-q" placeholder="🔎 Nº da ordem, pedido, cliente ou placa" value="${_e(TRQ.q)}" onkeydown="if(event.key==='Enter')trqBuscar('${ord}')"><button class="bt pri" onclick="trqBuscar('${ord}')">Buscar</button></div>
+  <div id="trq-res" style="margin-top:12px">${trqResHTML(ord)}</div></div><div id="trq-prev">${TRQ.sel?trqPrevHTML(ord):''}</div>`; }});
+async function trqConfirmar(ord){ if(!checkPerm('faturado_carregado','edit')){ toast('Sem permissão.','danger'); return; }
+ const o=D.ordens.find(x=>x.ordem===ord), r=TRQ.sel, mot=(document.getElementById('trq-mot')?.value||'').trim();
+ if(!o||!r||!TRQ.plan) return; if(!mot){ toast('Escreva o motivo.','warning'); document.getElementById('trq-mot')?.focus(); return; }
+ const dois=r.pid&&r.pid!==o.pid;
+ if(!(await erpConfirm(`Trocar a ordem do caminhão ${o.placa}: ${ord} → ${r.numero}?${dois?`\n\nO caminhão ${r.placa||''} fica com a ordem ${ord}.`:''}\n\nMotivo: ${mot}`,{titulo:'🔁 Trocar a ordem',ok:'Trocar'}))) return;
+ const res=await _supabase.rpc('fat_trocar_ordem',{p_portaria:o.pid,p_para:r.numero,p_cargas:TRQ.plan.cargas,p_motivo:mot,p_por:quem()});
+ if(res.error){ toast('Não troquei: '+res.error.message,'danger'); return; }
+ await addLog('EDIT','FATURADO_CARREGADO',ord,`Ordem do caminhão ${o.placa} trocada: ${ord} → ${r.numero}${dois?` (o ${r.placa||'outro caminhão'} ficou com ${ord})`:''}. Motivo: ${mot}`);
+ toast('🔁 Ordem trocada.','success'); TRQ={ord:null,q:'',res:[],sel:null,plan:null};
+ await trocarMes(mesR); navOpen(vCorrigir(r.numero)); }
+async function desfazerCorr(id){ if(!checkPerm('faturado_carregado','edit')){ toast('Sem permissão.','danger'); return; }
+ const c=CORR.find(x=>x.id===id); if(!c) return;
+ if(!(await erpConfirm(`Desfazer a troca ${c.ordem_de} → ${c.ordem_para}?\n\nPortaria, ordem, bipagem, pallets e NF voltam como estavam.`,{titulo:'↩ Desfazer troca',ok:'Desfazer'}))) return;
+ const res=await _supabase.rpc('fat_desfazer_correcao',{p_id:id,p_por:quem()});
+ if(res.error){ toast('Não desfiz: '+res.error.message,'danger'); return; }
+ await addLog('EDIT','FATURADO_CARREGADO',c.ordem_de,`Troca de ordem desfeita: ${c.ordem_de} → ${c.ordem_para}`);
+ toast('↩ Troca desfeita.','success'); await trocarMes(mesR); navOpen(vCorrigir(c.ordem_de)); }
+
+/* ── 🔗 um produto em outro pedido (busca livre) ── */
+function prqCands(o,p,l){ const lado=(l.car||0)>(l.fat||0)?'car':'fat', C=[];
+ if(lado==='car'){ // carregou sem NF → qualquer pedido que tem NF desse produto
+  D.ordens.forEach(x=>x.pedidos.forEach(pp=>pp.linhas.forEach(ll=>{ if(ll.prod===l.prod&&ll.fat>0&&pp.ped!==p.ped&&!ll.vinc) C.push({ordem:x.ordem,ped:pp.ped,cli:pp.cli,dia:x.dia,q:ll.fat,nfs:ll.nfs||[],car:ll.car||0}); })));
+  D.semord.forEach(s=>s.linhas.forEach(ll=>{ if(ll.prod===l.prod) C.push({ordem:'',ped:s.ped,cli:s.cli,dia:s.emissao,q:ll.fat,nfs:ll.nfs||[],car:0}); })); }
+ else D.ordens.forEach(x=>x.pedidos.forEach(pp=>pp.linhas.forEach(ll=>{ if(ll.prod===l.prod&&ll.car>0&&!(x.ordem===o.ordem&&pp.ped===p.ped)) C.push({ordem:x.ordem,ped:pp.ped,cli:pp.cli,dia:x.dia,q:ll.car,nfs:[],fat:ll.fat||0}); })));
+ return {lado,C:C.map(x=>({...x,cliOk:_mesmoCli(p.cli,x.cli),dd:Math.abs(new Date(x.dia||0)-new Date(o.dia||0))/86400e3,dq:Math.abs(x.q-Math.abs((l.car||0)-(l.fat||0)))}))
+  .sort((a,b)=>b.cliOk-a.cliOk||a.dq-b.dq||a.dd-b.dd)}; }
+const vProdOutro=ord=>({t:'🔗 Produto em outro pedido',h:()=>{ const o=D.ordens.find(x=>x.ordem===ord); if(!o) return '<div class="card">Ordem não encontrada.</div>';
+ const L=[]; o.pedidos.forEach(p=>p.linhas.forEach(l=>L.push({p,l,k:p.ped+'|'+l.prod})));
+ const s=L.find(x=>x.k===PRQ.k);
+ let cand='';
+ if(s){ if(s.l.vinc) cand=`<div class="box w">Este produto já está vinculado à NF do pedido <b>${_e(s.l.vinc.pedido_fat)}</b>. ${tagVinc(s.l)}</div>`;
+  else { const {lado,C}=prqCands(o,s.p,s.l), q=PRQ.q.trim().toLowerCase(), F=q?C.filter(x=>[x.ordem,x.ped,x.cli,...(x.nfs||[])].join(' ').toLowerCase().includes(q)):C;
+   const pedDig=/^[A-Z0-9]{5,8}$/i.test(PRQ.q.trim())&&!C.some(x=>x.ped.toUpperCase()===PRQ.q.trim().toUpperCase())?PRQ.q.trim().toUpperCase():null;
+   cand=`<div class="card" style="margin-top:14px"><h4>${lado==='car'?'Carregou '+fmt((s.l.car||0)-(s.l.fat||0))+' sem NF — qual pedido tem a NF?':'Tem '+fmt((s.l.fat||0)-(s.l.car||0))+' faturado sem carga — em qual ordem/pedido foi carregado?'}</h4>
+   <input class="in" id="prq-q" placeholder="🔎 Pedido, ordem, cliente ou NF" value="${_e(PRQ.q)}" oninput="PRQ.q=this.value;render();const e=document.getElementById('prq-q');e.focus();e.setSelectionRange(PRQ.q.length,PRQ.q.length)">
+   <div class="f"><label>Motivo (obrigatório)</label><input id="prq-mot" value="${_e(PRQ.mot||'')}" oninput="PRQ.mot=this.value" placeholder="Ex.: faturamento emitiu a NF no pedido do outro cliente"></div>
+   <table class="pt" style="margin-top:10px"><thead><tr><th>Data</th><th>${lado==='car'?'Pedido com NF':'Ordem · pedido'}</th><th>Cliente</th><th class="num">${lado==='car'?'Faturado':'Carregado'}</th><th></th></tr></thead><tbody>
+   ${F.slice(0,60).map(x=>`<tr><td>${dt(x.dia)}</td><td>${x.ordem?'<b>'+_e(x.ordem)+'</b> · ':''}${_e(x.ped)}${lado==='car'&&x.ordem?`<div class="sub">${x.car?'tem carga também — a NF sai de lá':'a NF sai da ordem '+_e(x.ordem)}</div>`:''}${(x.nfs||[]).length?`<div class="sub">NF ${_e(x.nfs.join(', '))}</div>`:''}</td>
+    <td>${_e(x.cli||'')}${x.cliOk?' <span class="tag">mesmo cliente</span>':''}</td><td class="num"><b>${fmt(x.q)}</b>${x.dq<0.5?' <span class="tag">mesma qtd</span>':''}</td>
+    <td class="num"><button class="bt sm pri" onclick="prqJuntar('${ord}','${_q(s.k)}','${_q(x.ordem)}','${_q(x.ped)}')">Juntar</button></td></tr>`).join('')||`<tr><td colspan="5" class="sub" style="padding:14px">Nada com este produto no mês${q?' para "'+_e(PRQ.q)+'"':''}.</td></tr>`}
+   ${pedDig&&lado==='car'?`<tr><td colspan="4">Usar o pedido digitado <b>${_e(pedDig)}</b> <span class="sub">(só conta se a NF dele estiver importada neste mês)</span></td><td class="num"><button class="bt sm" onclick="prqJuntar('${ord}','${_q(s.k)}','','${pedDig}')">Juntar</button></td></tr>`:''}</tbody></table></div>`; } }
+ return `<div class="box">Ordem <b>${_e(ord)}</b> · ${_e(o.placa||'')}. Escolha o produto que foi faturado ou carregado em outro pedido. <span class="sub">Só muda a conferência: não mexe em estoque, ordem, bipagem nem NF. Dá para desfazer.</span></div>
+  <div class="card" style="padding:0"><table class="pt"><thead><tr><th>Pedido</th><th>Produto</th><th class="num">Faturado</th><th class="num">Carregado</th><th>Situação</th><th></th></tr></thead><tbody>
+  ${L.map(x=>`<tr ${x.k===PRQ.k?'class="sel"':''}><td><b>${_e(x.p.ped)}</b><div class="sub">${_e((x.p.cli||'').slice(0,28))}</div></td><td>${_e(x.l.prod.replace(' (Felisbina)',''))}${x.l.vinc?'<div class="sub">🔗 vinculado</div>':''}</td>
+   <td class="num">${fmt(x.l.fat)}</td><td class="num">${fmt(x.l.car)}</td><td>${dot(x.l.av[0],x.l.av[1])}</td>
+   <td class="num"><button class="bt sm ${x.l.av[0]==='bad'?'pri':''}" onclick="PRQ.k='${_q(x.k)}';PRQ.q='';render()">Escolher</button></td></tr>`).join('')}</tbody></table></div>${cand}`; }});
+async function prqJuntar(ord,k,xOrdem,xPed){ const o=D.ordens.find(x=>x.ordem===ord); if(!o) return; const [ped,...pr]=k.split('|'), prod=pr.join('|');
+ const p=o.pedidos.find(x=>x.ped===ped), l=p&&p.linhas.find(x=>x.prod===prod); if(!l) return;
+ const mot=(document.getElementById('prq-mot')?.value||'').trim(); if(!mot){ toast('Escreva o motivo.','warning'); document.getElementById('prq-mot')?.focus(); return; }
+ const lado=(l.car||0)>(l.fat||0)?'car':'fat';
+ const txt=lado==='car'?`A NF de ${prod.replace(' (Felisbina)','')} do pedido ${xPed} passa a contar na ordem ${ord} / pedido ${ped}.`:`A NF de ${prod.replace(' (Felisbina)','')} do pedido ${ped} passa a contar na ordem ${xOrdem} / pedido ${xPed}.`;
+ if(!(await erpConfirm(txt+'\n\nMotivo: '+mot+'\n\nSó muda a conferência — dá para desfazer.',{titulo:'🔗 Juntar',ok:'Juntar'}))) return;
+ const ok=lado==='car'?await vincular(ord,ped,xPed,prod,mot):await vincular(xOrdem,xPed,ped,prod,mot);
+ if(ok){ PRQ={ord:null,k:null,q:''}; navOpen(vCorrigir(ord)); } }
 
 /* ─── importar planilha do portal ─── */
 function carregarScript(src){return new Promise((ok,err)=>{if([...document.scripts].some(x=>x.src===src))return ok();const x=document.createElement('script');x.src=src;x.onload=ok;x.onerror=()=>err(new Error('Não carregou '+src));document.head.appendChild(x);});}

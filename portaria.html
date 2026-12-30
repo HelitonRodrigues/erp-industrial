@@ -3010,6 +3010,15 @@ async function carregarFechamento(){
       bruto:d.peso_saida!=null?Number(d.peso_saida)/1000:null,liquido:t,produto_t:t,esperado:null,transp:d.transportadora||'DSM',fonte:'dsm',prods});
   });
   linhas.sort((a,b)=>Date.parse(a.saida)-Date.parse(b.saida)).forEach((l,k)=>l.n=k+1);
+  /* (30/12) correções feitas no Faturado × Carregado (📅 Fechamento diário): só aparece o que foi ALTERADO —
+     ordem trocada (fat_correcoes, migração 223) e produto contado em outro pedido (fat_vinculos) — com quem, quando e motivo */
+  try{ const ids=linhas.filter(l=>!l.dsm).map(l=>l.id), ords=[...new Set(linhas.filter(l=>!l.dsm&&l.ordem).map(l=>String(l.ordem)))];
+    if(ids.length){ const [rc,rv]=await Promise.all([
+        _supabase.from('fat_correcoes').select('*').is('desfeito_em',null).or(`portaria_id.in.(${ids.join(',')}),portaria_troca.in.(${ids.join(',')})`).order('feito_em',{ascending:false}),
+        ords.length?_supabase.from('fat_vinculos').select('*').in('ordem',ords):{data:[]}]);
+      linhas.forEach(l=>{ if(l.dsm)return; const c=(rc.data||[]).find(x=>x.portaria_id===l.id||x.portaria_troca===l.id);
+        if(c) l.alt={era:c.portaria_id===l.id?c.ordem_de:c.ordem_para,por:c.feito_por,em:c.feito_em,motivo:c.motivo};
+        l.vincs=(rv.data||[]).filter(v=>String(v.ordem)===String(l.ordem)); }); } }catch(e){ console.warn('[portaria] correções do fechamento:',e); }
   const grupos={}, totUn={};
   linhas.forEach(l=>Object.entries(l.prods).forEach(([nome,p])=>{
     const g=p.fel?'🏪 Felisbina':p.sem?'Sem cadastro no ERP':grupoProduto(nome), gr=grupos[g]=grupos[g]||{};
@@ -3028,6 +3037,13 @@ async function carregarFechamento(){
   kp.amostras=amostras.length;
   _fe={dia,linhas,grupos,kp,amostras,raw:saidas,fechamento:(pf.data||[])[0]||null,geradoEm:new Date().toISOString()};
   renderFechamento();
+}
+function feAltHTML(l){
+  const dh=t=>t?new Date(t).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
+  let h='';
+  if(l.alt) h+=`<div style="font-size:11px;color:#6d28d9;font-weight:700;margin-top:2px;" title="${esc('Motivo: '+(l.alt.motivo||'—'))}">✏️ Ordem alterada · era ${esc(l.alt.era||'—')}<br><span style="font-weight:600;">${esc(l.alt.por||'')} · ${dh(l.alt.em)}</span></div>`;
+  (l.vincs||[]).forEach(v=>{ h+=`<div style="font-size:11px;color:#1d4ed8;margin-top:2px;" title="${esc('Motivo: '+(v.obs||'—'))}">🔗 ${esc(String(v.produto||'').replace(' (Felisbina)',''))}: NF do pedido ${esc(v.pedido_fat)} · ${esc(v.criado_por||'')} ${dh(v.criado_em)}</div>`; });
+  return h;
 }
 function ehFelisNome(n){n=String(n||'');return /\(Felisbina\)\s*$/i.test(n)||_prodFel.some(f=>normNome(f.nome)===normNome(n));}
 function felDaOrdem(i){const pe=produtoErpDoItem(i);return pe&&pe.felis?pe:null;}
@@ -3069,7 +3085,7 @@ function renderFechamento(){
   document.getElementById('fe-sub').textContent=f.linhas.length?`${f.linhas.length} caminhão(ões) · ${dataBrDia(f.dia)}`:'';
   const _dv=f.linhas.filter(l=>l.diverg&&l.diverg.length);
   document.getElementById('fe-body').innerHTML=(_dv.length?`<tr><td colspan="13" style="background:#fef2f2;color:#991b1b;font-size:12.5px;padding:8px 10px;">⚠️ <b>${_dv.length} caminhão(ões) com carga diferente da ordem</b> — confira antes de fechar: ${_dv.map(l=>`<b>${esc(l.ordem||l.placa)}</b> (${l.diverg.map(d=>`${esc(d.nome)}: ordem ${nf(d.ordem)} · carga ${nf(d.carga)}`).join('; ')})`).join(' · ')}</td></tr>`:'')+
-    (f.linhas.length?f.linhas.map(l=>`<tr ${l.dsm?'':`style="cursor:pointer" title="Clique para ver tudo desta saída" onclick="if(!event.target.closest('button,a'))abrirFicha('${l.id}')"`}><td>${l.n}</td><td><b>${esc(l.placa)}</b></td><td>${esc(l.motorista||'—')}</td><td>${esc(l.ordem||'—')}</td>
+    (f.linhas.length?f.linhas.map(l=>`<tr ${l.dsm?'':`style="cursor:pointer" title="Clique para ver tudo desta saída" onclick="if(!event.target.closest('button,a'))abrirFicha('${l.id}')"`}><td>${l.n}</td><td><b>${esc(l.placa)}</b></td><td>${esc(l.motorista||'—')}</td><td>${esc(l.ordem||'—')}${feAltHTML(l)}</td>
     <td>${esc(l.veiculo||'—')}</td><td>${esc(l.unidade||'—')}</td><td class="num">${hm(l.chegada)}</td><td class="num">${hm(l.saida)}</td><td class="num">${durTxt(Date.parse(l.saida)-Date.parse(l.chegada))}</td>
     <td class="num">${l.pallets??'—'}</td><td class="num">${(()=>{const d=difKg(l.produto_t,l.esperado), fora=d!=null&&Math.abs(d)>TOL_KG;
       return `<b class="${d==null?'':fora?'liq-erro':'liq-ok'}">${l.produto_t!=null?nf(l.produto_t,3)+' t':'—'}</b>${d!=null?`<div style="font-size:10.5px;" class="${fora?'liq-erro':'liq-ok'}">${fora?'⚠ ':''}${difTxt(d)}</div>`:''}`;})()}</td>
@@ -3195,7 +3211,7 @@ async function imprimirFechamento(){
     <div><b>${durTxt(k.permanencia)}</b><small>Tempo na fábrica</small></div><div><b>${durTxt(k.espera)}</b><small>Espera na fila</small></div></div>
   <div class="sec">Caminhões que saíram</div>
   <table><thead><tr><th>#</th><th>Placa</th><th>Motorista</th><th>Transportadora</th><th>Ordem</th><th>Veículo</th><th>Unid.</th><th class="n">Cheg.</th><th class="n">Saída</th><th class="n">Pallets</th><th class="n">Tara</th><th class="n">Bruto</th><th class="n">Produto</th><th>Produtos carregados</th></tr></thead><tbody>
-  ${f.linhas.map(l=>`<tr><td>${l.n}</td><td><b>${E(l.placa)}</b></td><td>${E(l.motorista||'')}</td><td>${E(String(l.transp||'').slice(0,26))}</td><td>${E(l.ordem||'—')}</td><td>${E(l.veiculo||'')}</td><td>${E(String(l.unidade||'').replace('Unidade ','U'))}</td>
+  ${f.linhas.map(l=>`<tr><td>${l.n}</td><td><b>${E(l.placa)}</b></td><td>${E(l.motorista||'')}</td><td>${E(String(l.transp||'').slice(0,26))}</td><td>${E(l.ordem||'—')}${l.alt?`<div style="font-size:8px;color:#6d28d9;">alterada · era ${E(l.alt.era)} · ${E(l.alt.por||'')} ${E(new Date(l.alt.em).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}))}</div>`:''}</td><td>${E(l.veiculo||'')}</td><td>${E(String(l.unidade||'').replace('Unidade ','U'))}</td>
     <td class="n">${hm(l.chegada)}</td><td class="n">${hm(l.saida)}</td><td class="n">${l.pallets??'—'}</td><td class="n">${l.tara!=null?nf(l.tara,2):'—'}</td><td class="n">${l.bruto!=null?nf(l.bruto,2):'—'}</td><td class="n"><b>${l.produto_t!=null?nf(l.produto_t,2)+' t':'—'}</b></td>
     <td class="p">${Object.entries(l.prods).map(([n,p])=>`<span>${E(n)} <b>${fmtUn(p.qtd,p.un)}</b></span>`).join('')||'—'}</td></tr>`).join('')||'<tr><td colspan="14">Nenhum caminhão saiu neste dia.</td></tr>'}
   <tr class="tot"><td colspan="9">Total</td><td class="n">${nf(k.pallets)}</td><td></td><td></td><td class="n">${nf(k.toneladas,2)} t</td><td></td></tr></tbody></table>
