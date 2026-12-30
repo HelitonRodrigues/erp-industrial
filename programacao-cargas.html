@@ -161,6 +161,9 @@
 .pp-w{display:grid;grid-template-columns:250px 1fr;gap:14px;padding:14px}
 .pp-card{background:#fff;border:1px solid #dfe6ee;border-radius:14px;padding:12px}.pp-card h4{margin:0 0 8px;font-size:12px;color:#4b5b6b;letter-spacing:.06em}
 .pp-lst{max-height:72vh;overflow:auto}
+.pp-dg{background:#042D4D;color:#C9FF64;border-radius:9px;padding:6px 9px;margin:10px 0 6px;font-weight:800;font-size:12.5px;display:flex;justify-content:space-between;align-items:center}
+.pp-dg span{color:#a9c1d6;font-weight:600;font-size:11px}.pp-dg.at{background:#c2410c;color:#fff}.pp-dg.at span{color:#ffe4d6}
+.pp-dt{color:#042D4D}.pp-dt.at{color:#c2410c}.pp-ped.sel{outline:3px solid #22c55e;background:#f0fdf4}.pp-cell.alvo{outline:2px dashed #22c55e;cursor:pointer}
 .pp-ped{border:1.5px solid #dfe6ee;border-radius:11px;padding:7px 9px;margin-bottom:7px;background:#fafbfc;font-size:12.5px}.pp-ped b{color:#042D4D}
 .pp-s{color:#8a97a5;font-size:11.5px}.pp-s.bd,.pp .bd,.bd{color:#c2410c;font-weight:800}.ok{color:#15803d;font-weight:800}
 .pp-chip{border-radius:9px;padding:5px 7px;margin:4px 0;font-size:11.5px;font-weight:700;display:flex;justify-content:space-between;gap:6px;align-items:center;flex-wrap:wrap;cursor:grab}
@@ -619,7 +622,7 @@ const famLivre=l=>Object.keys(l.cap).sort((a,b)=>(a==='Bag'?-1:b==='Bag'?1:0))[0
    (data, linha, Salescode): só guarda onde cada produto começa (prog_producao).
    ═══════════════════════════════════════════════════════════════════════════ */
 const PP_LINHA='Linha 2', PP_TROCA=40/60, PP_HBASE={1:8.40,2:8.10,3:5.23};
-let PP={seg:null,aloc:[],calc:null,drag:null,carregado:false};
+let PP={seg:null,aloc:[],calc:null,drag:null,sel:null,carregado:false};
 const ppKey=(cid,prod)=>cid+'|'+prod;
 function ppPlano(iso){ const [a,m]=iso.split('-').map(Number);
   return (_planosRaw||[]).filter(p=>Number(p.ano)===a&&Number(p.mes)===m).sort((x,y)=>String(y.atualizado_em).localeCompare(String(x.atualizado_em)))[0]||null; }
@@ -696,7 +699,7 @@ function ppRender(){
     const pct=s.cap>0?s.used/s.cap:0, over=pct>1.001;
     const bar=s.segs.map(g=>`<i style="width:${Math.min(100,g.h/(Math.max(s.cap,s.used)||1)*100)}%;background:${g.troca?'#cbd5e1':g.x.fam==='Bag'?'#8b5cf6':'#3b82f6'}"></i>`).join('');
     const livreH=Math.max(0,s.cap-s.used), livreTxt=Object.entries(s.tu.fam).map(([f,ch])=>`${n0(Math.floor(livreH*ch))} ${f==='Bag'?'bags':'sacos'}`).join(' ou ');
-    return `<div class="pp-cell${over?' over':''}" ondragover="event.preventDefault();this.classList.add('dz')" ondragleave="this.classList.remove('dz')" ondrop="ppSoltar(event,'${dia}',${t})">
+    return `<div class="pp-cell${over?' over':''}${PP.sel?' alvo':''}" onclick="if(PP.sel&&!event.target.closest('a'))ppSoltarK(PP.sel,'${dia}',${t})" ondragover="event.preventDefault();this.classList.add('dz')" ondragleave="this.classList.remove('dz')" ondrop="ppSoltar(event,'${dia}',${t})">
       <div class="pp-bar">${bar}</div><div class="pp-pc"><span class="${over?'bd':''}">${n0(pct*100)}%${over?' 📌':''}</span><span>${n1(s.used)} de ${n1(s.cap)} h</span></div>
       ${s.segs.map(g=>g.troca?`<div class="pp-chip tr">🔁 troca<span>${n1(g.h)}h</span></div>`
         :`<div class="pp-chip ${ppCor(g.x.fam)}${g.first?'':' cont'}${g.fixo?' pin':''}" draggable="true" ondragstart="PP.drag='${g.k}'" title="${esc(g.x.prod)} · ${esc(g.x.c._cli)}">
@@ -712,9 +715,12 @@ function ppRender(){
     <button onclick="ppAuto()">↺ Programar automático</button><button class="p" onclick="ppPdfSemana()">🖨️ PDF da semana</button><button class="p" onclick="ppDiaPick()">🖨️ PDF do dia</button><button onclick="ppFechar()">Fechar ✕</button></div>
    <div class="pp-w">
     <div class="pp-card pp-lst" ondragover="event.preventDefault()" ondrop="ppSoltarLista(event)"><h4>PARA PROGRAMAR (LINHA 2)</h4>
-     ${pend.map(x=>`<div class="pp-ped"><b>${esc(x.c.pedido)}</b> · ${esc(String(x.c._cli).slice(0,22))}<div class="pp-chip ${ppCor(x.fam)}" draggable="true" ondragstart="PP.drag='${x.k}'"><b>${esc(curto(x.prod))}</b><span>${ppQ(x.q,x.un)}</span></div>
-       <div class="pp-s">${x.c._data?'carrega '+fmtDL(x.c._data):'sem data'}${x.c._data&&x.c._data<PP.seg?' · <span class="bd">atrasado</span>':''} · ≈ ${n1(x.q/(x.fam==='Bag'?5:200))} h</div></div>`).join('')||'<div class="pp-s">Nada pendente nesta semana 👍</div>'}
-     <div class="pp-s" style="margin-top:8px">Arraste para um turno. O que não couber <b>desce sozinho</b> para o próximo turno (sexta → segunda).<br>📍 = deixar só naquele turno · ✕ = tirar.<br><b>Não muda a data do pedido.</b></div></div>
+     ${(()=>{ if(!pend.length) return '<div class="pp-s">Nada pendente nesta semana 👍</div>'; const g={}; pend.forEach(x=>{ const d=x.c._data||'';(g[d]=g[d]||[]).push(x); });
+       return Object.keys(g).sort((a,b)=>(a||'9999').localeCompare(b||'9999')).map(d=>{ const at=d&&d<PP.seg, L=g[d];
+         return `<div class="pp-dg${at?' at':''}">📅 ${d?fmtDL(d):'Sem data'}${at?' · atrasado':''}<span>${L.length} produto${L.length>1?'s':''}</span></div>`+L.map(x=>`<div class="pp-ped${PP.sel===x.k?' sel':''}"><b>${esc(x.c.pedido)}</b> · ${esc(String(x.c._cli).slice(0,22))}
+          <div class="pp-chip ${ppCor(x.fam)}" draggable="true" ondragstart="PP.drag='${x.k}'" onclick="ppSelecionar('${x.k}')"><b>${esc(curto(x.prod))}</b><span>${ppQ(x.q,x.un)}</span></div>
+          <div class="pp-s"><b class="pp-dt${at?' at':''}">carrega ${d?fmtDL(d):'sem data'}</b> · ≈ ${n1(x.q/(x.fam==='Bag'?5:200))} h</div></div>`).join(''); }).join(''); })()}
+     <div class="pp-s" style="margin-top:8px">Arraste (ou toque no produto e depois no turno) para programar. O que não couber <b>desce sozinho</b> para o próximo turno (sexta → segunda).<br>📍 = deixar só naquele turno · ✕ = tirar.<br><b>Não muda a data do pedido.</b></div></div>
     <div><div class="pp-grid"><div></div>${hdr}${linhaT(1)}${linhaT(2)}${linhaT(3)}</div>
      <div class="pp-leg"><span>🟣 Big Bag</span><span>🔵 Caulim 25 kg</span><span>↳ continuação automática</span><span>📌 travado no turno</span><span>🔁 troca de material 40 min</span></div></div></div>
    <div class="pp-res">${ppResumoHTML(R,dias,pend)}</div></div>`; }
@@ -748,6 +754,8 @@ async function ppGravar(k,dia,turno,pos,fixo){
   const row={carga_id:cid,produto,dia,turno,pos,fixo:!!fixo,atualizado_por:(getUser()||{}).nome||'—',atualizado_em:new Date().toISOString()};
   const r=await db(_supabase.from('prog_producao').upsert(row,{onConflict:'carga_id,produto'}).select().single(),'salvar programação de produção'); if(r.error) return false;
   PP.aloc=PP.aloc.filter(a=>!(a.carga_id===cid&&a.produto===produto)); PP.aloc.push(r.data); return true; }
+function ppSelecionar(k){ PP.sel=PP.sel===k?null:k; ppRender(); if(PP.sel) toast('Agora toque no turno onde vai produzir.','info'); }
+async function ppSoltarK(k,dia,t){ PP.sel=null; PP.drag=k; await ppSoltar({preventDefault(){},currentTarget:{classList:{remove(){}}}},dia,t); }
 async function ppSoltar(ev,dia,t){ ev.preventDefault(); ev.currentTarget.classList.remove('dz'); const k=PP.drag; PP.drag=null; if(!k||!_pode) return;
   const ja=PP.aloc.find(a=>a.carga_id+'|'+a.produto===k);
   const pos=Math.max(0,...PP.aloc.filter(a=>String(a.dia)===dia&&a.turno===t&&a.carga_id+'|'+a.produto!==k).map(a=>Number(a.pos)||0))+1;
